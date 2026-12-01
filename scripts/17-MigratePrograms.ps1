@@ -44,8 +44,36 @@ for ($i = 0; $i -lt $cands.Count; $i++) {
 }
 Write-Host ""
 
-$sel = Read-Host "  输入要迁移的编号（多个用逗号分隔，如 1,3；输入 Q 取消）"
+# 已迁移项：可一键全部还原
+$migrated = @(Get-MigratedPrograms -TargetDrive $drive | Where-Object { $_.IsJunction -and $_.Junction })
+if ($migrated.Count -gt 0) {
+    Write-Host "  已迁移到 D 盘的程序（可还原）：" -ForegroundColor Cyan
+    foreach ($m in $migrated) {
+        Write-Host ("    {0}  ({1} MB)  {2}" -f $m.Name, $m.SizeMB, $m.Junction) -ForegroundColor Gray
+    }
+    Write-Host "  提示：输入 R 可把这些程序全部还原到 C 盘。" -ForegroundColor Yellow
+    Write-Host ""
+}
+
+$sel = Read-Host "  输入要迁移的编号（多个用逗号分隔，如 1,3；R=全部还原；Q=取消）"
 if ($sel -match '^[Qq]$') { Write-Host "  已取消。" -ForegroundColor Gray; return }
+
+if ($sel -match '^[Rr]$') {
+    if ($migrated.Count -eq 0) { Write-Host "  当前没有已迁移的程序。" -ForegroundColor Gray; return }
+    $confirmRestore = Read-Host ("  将把 {0} 个已迁移程序全部拷回 C 盘（D 盘副本保留），确认？(Y=是 / N=否)" -f $migrated.Count)
+    if ($confirmRestore -notmatch '^[Yy]$') { Write-Host "  已取消。" -ForegroundColor Gray; return }
+    $all = Restore-AllMigratedPrograms -TargetDrive $drive -Confirm
+    foreach ($it in @($all.results)) {
+        if ($it.ok) {
+            Write-Host ("    [完成] {0}" -f $it.junction) -ForegroundColor Green
+        } else {
+            Write-Host ("    [跳过] {0}：{1}" -f $it.junction, $it.reason) -ForegroundColor Yellow
+        }
+    }
+    Write-Host ""
+    Write-Host ("  还原结束：成功 {0} 个，未还原 {1} 个" -f $all.restored, $all.failed) -ForegroundColor Cyan
+    return
+}
 
 $indexes = @()
 foreach ($part in ($sel -split ',')) {

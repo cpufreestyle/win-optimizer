@@ -312,4 +312,48 @@
         try { & $script:RefreshMigList } catch {}
     })
     $page.Controls.Add($script:BtnRestore)
+
+    # 一键还原：把列表里所有「[已迁移]」项拷回 C 盘（D 盘副本保留，可手动删除）
+    $script:BtnRestoreAll = New-Button "全部还原到 C 盘" 20 ([int]($yDisk + 52)) 170 44 $Theme.Warning 10
+    $script:BtnRestoreAll.Add_Click({
+        $migrated = @(Get-MigratedPrograms -TargetDrive "D:" | Where-Object { $_.IsJunction -and $_.Junction })
+        if ($migrated.Count -eq 0) {
+            [System.Windows.Forms.MessageBox]::Show("当前没有已迁移的程序。", "提示", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Information) | Out-Null
+            return
+        }
+        $names = (@($migrated | Select-Object -First 10) | ForEach-Object { "· {0}  ({1} MB)" -f $_.Name, $_.SizeMB }) -join "`n"
+        $yes = [System.Windows.Forms.MessageBox]::Show(
+            ("将把以下 {0} 个已迁移程序全部拷回 C 盘原路径，复制成功后才删除目录联接（D 盘副本保留）：`n{1}`n`n继续吗？" -f $migrated.Count, $names),
+            "全部还原到 C 盘",
+            [System.Windows.Forms.MessageBoxButtons]::YesNo,
+            [System.Windows.Forms.MessageBoxIcon]::Warning)
+        if ($yes -ne [System.Windows.Forms.DialogResult]::Yes) { return }
+
+        $btnText = $this.Text
+        $this.Enabled = $false
+        $this.Text = "还原中..."
+        Invoke-UIRefresh
+        $fails = @()
+        $okCount = 0
+        try {
+            $r = Restore-AllMigratedPrograms -TargetDrive "D:" -Confirm
+            $okCount = [int]$r.restored
+            foreach ($it in @($r.results)) {
+                if (-not $it.ok) { $fails += ("{0}：{1}" -f $it.name, $it.reason) }
+            }
+            Write-Log ("[迁移] 全部还原：成功 {0} 个，失败 {1} 个" -f $okCount, $fails.Count) "INFO"
+        } catch {
+            $fails += ("执行出错：{0}" -f $_.Exception.Message)
+            Write-Log ("[迁移] 全部还原出错：{0}" -f $_.Exception.Message) "ERROR"
+        } finally {
+            $this.Text = $btnText
+            $this.Enabled = $true
+        }
+        $msg = "全部还原结束：成功 {0} 个，未还原 {1} 个" -f $okCount, $fails.Count
+        if ($fails.Count -gt 0) { $msg += "`n`n未还原：`n" + ((@($fails | Select-Object -First 8)) -join "`n") }
+        $icon = if ($fails.Count -gt 0) { [System.Windows.Forms.MessageBoxIcon]::Warning } else { [System.Windows.Forms.MessageBoxIcon]::Information }
+        [System.Windows.Forms.MessageBox]::Show($msg, "还原结果", [System.Windows.Forms.MessageBoxButtons]::OK, $icon) | Out-Null
+        try { & $script:RefreshMigList } catch {}
+    })
+    $page.Controls.Add($script:BtnRestoreAll)
 }

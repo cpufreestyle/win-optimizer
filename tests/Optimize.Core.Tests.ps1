@@ -4639,6 +4639,69 @@ Describe 'Optimize.Core program migration to D drive' {
     }
 }
 
+Describe 'Optimize.Core restore-all migrated programs' {
+    BeforeAll {
+        . (Join-Path $PWD.Path 'lib\Optimize.Core.ps1')
+    }
+
+    It 'returns a clean result when nothing is migrated' {
+        Mock Get-MigratedPrograms { @() }
+        Mock Restore-MigratedProgram { throw 'should not be called when nothing is migrated' }
+        $r = Restore-AllMigratedPrograms -TargetDrive 'D:' -Confirm
+        $r.ok | Should -BeTrue
+        $r.total | Should -Be 0
+        $r.restored | Should -Be 0
+        $r.reason | Should -Match '没有'
+    }
+
+    It 'refuses to restore anything without -Confirm' {
+        Mock Get-MigratedPrograms { @([PSCustomObject]@{ Name = 'X'; Junction = 'C:\Program Files\X'; IsJunction = $true; SizeMB = 1 }) }
+        Mock Restore-MigratedProgram { throw 'should not be called without -Confirm' }
+        $r = Restore-AllMigratedPrograms -TargetDrive 'D:'
+        $r.ok | Should -BeFalse
+        $r.error | Should -Match 'Confirm'
+        @($r.results).Count | Should -Be 0
+    }
+
+    It 'restores every junction and reports failures separately' {
+        Mock Get-MigratedPrograms {
+            @(
+                [PSCustomObject]@{ Name = 'A'; Junction = 'C:\Program Files\A'; IsJunction = $true; SizeMB = 1 },
+                [PSCustomObject]@{ Name = 'B'; Junction = 'C:\Program Files\B'; IsJunction = $true; SizeMB = 2 }
+            )
+        }
+        Mock Restore-MigratedProgram {
+            param($JunctionPath, $TargetDrive, [switch]$WhatIf, [switch]$Confirm)
+            if ($JunctionPath -like '*\A') {
+                [PSCustomObject]@{ ok = $true; restored = $true; skipped = $false; error = $null; reason = '已还原' }
+            } else {
+                [PSCustomObject]@{ ok = $false; restored = $false; skipped = $false; error = 'disk full'; reason = $null }
+            }
+        }
+        $r = Restore-AllMigratedPrograms -TargetDrive 'D:' -Confirm
+        $r.total | Should -Be 2
+        $r.restored | Should -Be 1
+        $r.failed | Should -Be 1
+        $r.ok | Should -BeFalse
+        @($r.results | Where-Object { -not $_.ok })[0].reason | Should -Match 'disk full'
+    }
+
+    It 'GUI disk page and CLI script expose the restore-all entry points' {
+        $disk = [System.IO.File]::ReadAllText((Join-Path $PWD.Path 'gui\pages\Disk.ps1'))
+        $disk | Should -Match '全部还原到 C 盘'
+        $disk | Should -Match 'Restore-AllMigratedPrograms'
+        $cli = [System.IO.File]::ReadAllText((Join-Path $PWD.Path 'scripts\17-MigratePrograms.ps1'))
+        $cli | Should -Match 'Restore-AllMigratedPrograms'
+        $cli | Should -Match 'R=全部还原'
+    }
+
+    It 'migration and restore explain the missing-admin case instead of blaming file locks' {
+        $lib = [System.IO.File]::ReadAllText((Join-Path $PWD.Path 'lib\Optimize.Core.ps1'))
+        $lib | Should -Match '需要管理员权限'
+        $lib | Should -Match 'UnauthorizedAccessException'
+    }
+}
+
 Describe 'Optimize.ps1 exposes M menu item for program migration' {
     BeforeAll {
         $cliPath = Join-Path $PWD.Path 'Optimize.ps1'
