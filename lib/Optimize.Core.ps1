@@ -47,7 +47,7 @@ function Get-OptConfig {
 function Get-OptVersion {
     $cfg = Get-OptConfig
     if ($cfg -and $cfg.version) { return [string]$cfg.version }
-    return "3.11.13"
+    return "3.11.14"
 }
 
 # 取本机名：优先环境变量 COMPUTERNAME，缺失时回退 .NET MachineName
@@ -5507,6 +5507,12 @@ function Move-ProgramToDrive {
     if (-not (Test-Path $TargetDrive)) {
         $result.reason = "目标盘符 $TargetDrive 不存在"; return $result
     }
+    # 迁移要重命名 C:\Program Files 下的目录并建立联接，必须提权。
+    # 提前拦下，避免先复制几十 MB 到 D 盘再失败。
+    if (-not $WhatIf -and -not (Test-IsAdmin)) {
+        $result.reason = "需要管理员权限：请以管理员身份运行本工具（桌面图标的图形界面会自动提权）"
+        return $result
+    }
     $targetRoot = Join-Path $TargetDrive "Program Files Migrated"
     $junctionTarget = Join-Path $targetRoot ([System.IO.Path]::GetFileName($SourcePath))
     if (Test-Path $junctionTarget) {
@@ -5546,7 +5552,14 @@ function Move-ProgramToDrive {
             [System.IO.Directory]::Move($SourcePath, $backupPath)
         } catch {
             Remove-MigrationCopy -Path $junctionTarget
-            $result.error = "原目录有文件被占用，未迁移（请先退出该程序再试）：$($_.Exception.Message)"
+            # 区分权限不足与文件占用：两者都表现为「无法重命名」，但处置方式完全不同
+            $inner = $_.Exception
+            while ($inner.InnerException) { $inner = $inner.InnerException }
+            if ($inner -is [System.UnauthorizedAccessException]) {
+                $result.reason = "需要管理员权限：无法重命名 $SourcePath（请以管理员身份运行）"
+            } else {
+                $result.error = "原目录有文件被占用，未迁移（请先退出该程序再试）：$($inner.Message)"
+            }
             return $result
         }
         # 3) 建立 NTFS 目录联接：源路径 -> D 盘副本；失败则把原目录改回去
@@ -5629,6 +5642,11 @@ function Restore-MigratedProgram {
     if (-not (Test-Path $JunctionPath -PathType Container)) {
         $result.reason = "C 盘路径不存在"; return $result
     }
+    # 删除/重建 C:\Program Files 下的目录同样需要提权
+    if (-not $WhatIf -and -not (Test-IsAdmin)) {
+        $result.reason = "需要管理员权限：请以管理员身份运行本工具（桌面图标的图形界面会自动提权）"
+        return $result
+    }
     try {
         $attr = (Get-Item $JunctionPath).Attributes
         if (-not ($attr -band [System.IO.FileAttributes]::ReparsePoint)) {
@@ -5700,5 +5718,36 @@ function Restore-MigratedProgram {
     $result.ok = $true
     $result.restored = (-not $WhatIf)
     $result.reason = if ($WhatIf) { "预演：将删除联接并把 D 盘副本拷回 C 盘" } else { "已还原：删除联接并把 D 盘副本拷回 C 盘" }
+    return $result
+}
+
+# 一键还原所有已迁移程序（GUI「全部还原」按钮与 CLI 「R」选项共用）。
+# 逐项调用 Restore-MigratedProgram；单项失败不影响其它项，最终 ok 表示是否全部成功。
+function Restore-AllMigratedPrograms {
+    param([string]$TargetDrive = "D:", [switch]$WhatIf, [switch]$Confirm)
+    $result = [PSCustomObject]@{
+        ok = $true; total = 0; restored = 0; failed = 0
+        results = @(); reason = $null; error = $null
+    }
+    $items = @(Get-MigratedPrograms -TargetDrive $TargetDrive | Where-Object { $_.IsJunction -and $_.Junction })
+    $result.total = $items.Count
+    if ($items.Count -eq 0) {
+        $result.reason = "没有可还原的已迁移程序"
+        return $result
+    }
+    if (-not $WhatIf -and -not $Confirm) {
+        $result.ok = $false
+        $result.error = '需要 -Confirm 显式确认才会还原'
+        return $result
+    }
+    $results = @()
+    foreach ($m in $items) {
+        $r = Restore-MigratedProgram -JunctionPath $m.Junction -TargetDrive $TargetDrive -WhatIf:$WhatIf -Confirm:$Confirm
+        $okOne = [bool]$r.ok
+        $why = if ($r.error) { $r.error } else { $r.reason }
+        $results += [PSCustomObject]@{ name = $m.Name; junction = $m.Junction; ok = $okOne; rendered = [bool]$r.restored; reason = $why }
+        if ($okOne) { $result.restored++ } else { $result.failed++; $result.ok = $false }
+    }
+    $result.results = @($results)
     return $result
 }
