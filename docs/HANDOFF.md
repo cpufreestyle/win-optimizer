@@ -8,6 +8,8 @@
 > 最近复核：2026-11-02（桌面图标品牌化：SVG 六尺寸 ICO + EXE 内嵌图标；快捷方式重建并清缓存；
 > 最近复核：2026-11-03（CLI 菜单极简 / 高级双模式落地：默认极简、按 A 展开全部 16 项、按 S 切回；
 > Pester 286/286 通过；见 §3.22）
+> 最近复核：2026-12-03（仓库同步至远端 `abd4079` = v3.11.14；交接补记 v3.11.11~v3.11.14 四个版本，
+> 见新增 §3.25；本机桌面快捷方式按仓库新版重建，「图形界面」改走 wscript + StartGUI.vbs 链路）
 > 适用对象：接手 PC-Optimizer-7thGen 维护的开发者
 > 配套文档：`README.md`（用户向）、`docs/DEVELOPMENT.md`（开发向，本文不重复其中的架构 / 配置 / 版本 / SSH 说明）
 
@@ -583,6 +585,7 @@ lib 侧 6 个（默认 simple / 磁盘往返 / 非法值抛错 / 损坏文件降
 于是桩收到空串、回落到真实 `%LOCALAPPDATA%`，既读到上次运行的残留值，又把 `A` 键写进了真实状态文件。
 **规则：给 lib 状态函数写 harness 桩时，必须按注入值应答，写入要显式指到临时目录。**
 
+
 ### 3.24 启动链路统一「PowerShell 7 优先、5.1 兜底」（2026-11-13）
 
 **背景**：用户要求默认跑 PowerShell 7，但仓库里仍有几处硬编码 5.1 的入口，导致
@@ -599,6 +602,67 @@ lib 侧 6 个（默认 simple / 磁盘往返 / 非法值抛错 / 损坏文件降
 
 **约束**：兜底分支是有意保留的——目标用户是 7 代 CPU 老电脑，很多机器没装 PS7。
 不要把 5.1 回退删掉，也不要改成硬依赖 `pwsh`。
+
+### 3.25 v3.11.11 ~ v3.11.14：启动链路加固、清理扩容、C 盘程序迁移到 D 盘（2026-12-03 同步）
+
+本轮把本地 `main` 从 `27daf55`（v3.11.5）快进到 `abd4079`（v3.11.14），共 4 个发布版本。四端版本号已对齐 **3.11.14**
+（`config/optimization.json` 单一来源 / `Start.bat` 的 `APP_VER` / `lib` 回退值 / README）。
+
+#### 3.25.1 v3.11.11 启动链路：VBS 换行漂移根治 + 快捷方式改 wscript（PR #72）
+
+- **根因**：`StartGUI.vbs` 用 `_` 行继续符，VBScript 在裸 LF 下会报 `800A0409`「unterminated string constant」，
+  桌面图形界面快捷方式静默失效；而是否换行取决于每个克隆的 `core.autocrlf`。
+- **做法**：新增 `.gitattributes` 把 `*.ps1/psm1/psd1/vbs/bat/cmd/reg` 钉死 `text eol=crlf`、`*.exe/ico/png/jpg/zip` 标 `binary`，
+  不再依赖各克隆设置；同时把 `StartGUI.vbs` 与 `tools/release-notes-v3.11.5.md` 一次性归一。
+- **快捷方式链路**：`New-DesktopShortcuts.ps1` 的「图形界面」从「直接指向 `PC-Optimizer.exe`」改为
+  **`wscript.exe` + `StartGUI.vbs`**（无黑窗、PS7 优先、缺文件才回退 EXE），图标统一 `assets/app.ico`；
+  `New-AppShortcut` 新增 `-Arguments`；`MakeDesktopShortcuts.bat` 改 PS7 优先并修正过时快捷方式名。
+
+#### 3.25.2 v3.11.12 清理扩容：6 → 8 项，三端清单共享（PR #73）
+
+- 清理目标新增 **CBS 组件日志**（`C:\Windows\Logs\CBS`）与 **传递优化缓存**（Delivery Optimization），
+  由 `config/optimization.json` 统一管控，CLI / GUI / WebUI 读同一份 `Get-CleanTargets`，避免三端清单漂移。
+- `gui/pages/Clean.ps1` 改为读共享数据源（此前 GUI 自己维护一份列表）。
+
+#### 3.25.3 v3.11.13 C 盘程序迁移到 D 盘（新功能，PR #74）
+
+这是本轮最大的新功能面：把 C 盘大程序整体搬到 D 盘，用 **NTFS 目录联接**把原路径指回 D 盘副本，
+程序与注册表路径都不变、图标/右键不坏，也不需要重装。
+
+| 层 | 内容 |
+|----|------|
+| lib | `Get-MigratablePrograms`（筛 C 盘可迁项、排除 `C:\Windows`/`ProgramData`/`Users`）、`Move-ProgramToDrive`（`-WhatIf` 只读预演）、`Get-MigratedPrograms`、`Restore-MigratedProgram` |
+| CLI | 新增 `scripts/17-MigratePrograms.ps1`，`Optimize.ps1` 菜单注册 `[M] C 盘程序迁移到 D 盘`（极简/高级两套都显示） |
+| GUI | `gui/pages/Disk.ps1` 新增迁移区：候选勾选 / 全选 / 批量迁移 / 单项还原 |
+| 安全 | 目标盘不存在、系统关键目录、迁移前未提权都会提前拦截；`robocopy` + `[System.IO.Directory]::Move` 组合，联接建立失败会把原目录改回去 |
+
+顺带修掉两个真实缺陷：WinForms 下误用 `MessageBoxResult`（导致「是」按钮无效）与 `robocopy` 退出码没取 `LASTEXITCODE`；
+启动器/提权重启改为隐藏 pwsh 控制台，不再闪黑窗。
+
+#### 3.25.4 v3.11.14 一键全部还原 + 提权提示不再误导（PR #75）
+
+- 新增 `Restore-AllMigratedPrograms`：逐项调用 `Restore-MigratedProgram`，**单项失败不影响其它项**并汇总成功/失败清单；
+  GUI 磁盘页加「全部还原到 C 盘」按钮，CLI 迁移脚本加 `R` 选项（还原后 D 盘副本保留，可手动删）。
+- **权限提示修正**：非管理员运行时迁移/还原会**先拦下**并提示需要管理员权限，不再先复制几十 MB 到 D 盘再失败；
+  `UnauthorizedAccessException` 不再被误报成「文件被占用」。
+- **真机验证**：以管理员身份对 `C:\Program Files\GitHub CLI`（41 MB）做完整 迁移 → 经联接运行 `gh --version` → 还原 →
+  再次运行，文件哈希前后一致，D 盘副本测试后清理。
+
+#### 3.25.5 本机同步时踩到的坑：`.gitattributes` 不会改造旧工作区
+
+**现象**：同步到 v3.11.14 后跑全量 Pester，`Launcher encoding and newline hygiene` 里
+`It "no tracked text file mixes bare LF into the working tree"` 在本机失败，报 5 个 offender：
+`webui/ps/10_block_update.ps1`、`11_manual_mode.ps1`、`12_hide_updates.ps1`、`13_features.ps1`、`14_restore_autoupdate.ps1`。
+**但同 commit 上 GitHub CI 是绿的。**
+
+- **根因**：CI 是全新 checkout，`.gitattributes` 的 `eol=crlf` 会把工作区文件转成 CRLF（哪怕 git blob 里存的是 LF，
+  `git ls-files --eol` 显示 `i/lf w/crlf`）；本机工作区是在 `.gitattributes` 落地**之前** checkout 的，没有经过转换，
+  所以这 5 个文件一直是 `w/mixed`（LF 与 CRLF 混合，历史遗留，非本轮引入）。
+- **`git checkout -- <file>` 无效**：文件已是最新，git 认为无需更新，不会重新套用 eol 转换。
+- **修复**：直接把工作区这 5 个文件归一成 CRLF（`\n` → `\n` → `\n`），之后 `git ls-files --eol` 全部变 `w/crlf`，
+  相关 8 条编码/BOM/CRLF 用例 8/8 通过。**注意这会让 `git status` 出现 5 个 `M`，属工作区归一，不是内容改动。**
+- **推论**：交接时若见到「某台机器上 CRLF 用例失败而 CI 绿」，先 `git ls-files --eol` 看是不是 `w/mixed` 历史遗留，
+  不要改测试、也不要去「修」`.gitattributes`。
 
 ## 4. 三端文件地图（按域）
 
@@ -798,7 +862,7 @@ v3.10.0（667,648 字节，构建于 PR #26）。`Start.bat` 的 `[E] EXE 程序
   cd <项目根>
   Invoke-Pester -Path ./tests/Optimize.Core.Tests.ps1
   ```
-  当前 **302 个用例**（2026-11-04 实测 302 通过 / 0 失败；含各域「编号稳定 / 必须备份 / 行为契约」断言，其中 6 条是 CompactOS 契约用例、
+   当前 **348 个用例**（2026-12-03 实测发现 348 / 0 失败；含各域「编号稳定 / 必须备份 / 行为契约」断言，其中 6 条是 CompactOS 契约用例、
   1 条用 Mock 覆盖「无活动网卡」分支、15 条覆盖一键向导 lib 逻辑、9 条覆盖 GUI 一键向导页（含导出按钮与导出动作）、
   6 条覆盖首次运行一次性说明（onboarding）的状态读写与降级行为、
   8 条覆盖 `Get-GuidedNavMap` / `Get-GuidedNavTarget` 的三端导航映射、
@@ -806,8 +870,10 @@ v3.10.0（667,648 字节，构建于 PR #26）。`Start.bat` 的 `[E] EXE 程序
   用 WScript.Shell COM 创建 / 图标回退 / 可重复执行不堆积 / 名称与 README 一致 / ICO 头合法 / bat 入口转发）、
   8 条覆盖 CLI 菜单极简 / 高级双模式（渲染、A/S 切换、1~14 全分发、高级编号提示、空输入容错，见 §3.22）、
   9 条覆盖极简 / 高级模式记忆与 -Simple / -Advanced 启动参数（参数优先级、记忆往返、A/S 落盘、菜单动作不写状态，见 §3.23）、
-  6 条覆盖 cli-menu-mode.json 状态读写与降级（见 §3.23）。
-  当前 **302 个用例**（2026-11-04 实测 302 通过 / 0 失败）。
+   6 条覆盖 cli-menu-mode.json 状态读写与降级（见 §3.23）。
+   7 条覆盖 `.gitattributes` / 裸 LF / BOM 等启动链路编码卫生（见 §3.25.1）。
+   7 条覆盖 C 盘程序迁移与一键还原（`Get-MigratablePrograms` / `Move-ProgramToDrive` / `Restore-AllMigratedPrograms`，见 §3.25.3 / §3.25.4）。
+   当前 **348 个用例**。
   向导首次进入时 lib 会附带 `onboarding` 段（解释管理员权限 / 重启 / 可回滚），状态记在
   `%LOCALAPPDATA%\PC-Optimizer-7thGen\onboarding.json`；CLI / GUI / WebUI 任一端点掉即落状态。
   > ⚠️ **分离进程跑 Pester 的两个坑**（2026-10-03 实测踩到）：
