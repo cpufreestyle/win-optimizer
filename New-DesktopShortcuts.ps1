@@ -32,6 +32,12 @@
 
     目标目录已存在同名快捷方式时也覆盖写入。
 
+.PARAMETER Simple
+
+    额外创建第三个「极简菜单」快捷方式：指向 Start.bat 并透传 -Simple，
+
+    双击直接进 CLI 极简菜单，忽略上次模式记忆，永远只看常用功能。
+
 .EXAMPLE
 
     .\New-DesktopShortcuts.ps1
@@ -44,7 +50,9 @@ param(
 
     [string]$Desktop = '',
 
-    [switch]$Force
+    [switch]$Force,
+
+    [switch]$Simple
 
 )
 
@@ -217,6 +225,14 @@ $results = @()
 $results += New-AppShortcut -Path (Join-Path $desktop '老电脑优化工具.lnk') -TargetPath $start -WorkingDirectory $root -IconLocation $icon -Description '老电脑优化工具（体检 - 推荐 - 执行 - 复检）'
 
 $results += New-AppShortcut -Path (Join-Path $desktop '老电脑优化工具-图形界面.lnk') -TargetPath $guiTarget -Arguments $guiArgs -WorkingDirectory $root -IconLocation $icon -Description '老电脑优化工具 - 图形界面'
+
+if ($Simple) {
+
+    # 极简菜单：复用 Start.bat 的提权链路，透传 -Simple 跳过交互菜单
+
+    $results += New-AppShortcut -Path (Join-Path $desktop '老电脑优化工具-极简菜单.lnk') -TargetPath $start -Arguments '-Simple' -WorkingDirectory $root -IconLocation $icon -Description '老电脑优化工具 - 极简菜单（永远只看常用功能）'
+
+}
 
 
 
