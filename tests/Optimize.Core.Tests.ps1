@@ -4223,14 +4223,49 @@ Describe 'Desktop shortcut installer (New-DesktopShortcuts.ps1)' {
         $sizes | Should -Contain 16
     }
 
-    It 'the bat entry point delegates to the PowerShell installer' {
+    It 'the installer supports a -Simple switch for a third shortcut variant' {
+        if (-not $script:Source) { Set-ItResult -Skipped -Because 'script missing' }
+        $script:Source | Should -Match '\[switch\]\$Simple'
+    }
+
+    It 'the -Simple variant targets Start.bat with -Simple and skips the menu' {
+        if (-not $script:Source) { Set-ItResult -Skipped -Because 'script missing' }
+        $script:Source.Contains('老电脑优化工具-极简菜单.lnk') | Should -BeTrue
+        $script:Source.Contains('if ($Simple)') | Should -BeTrue
+        $needle = '-TargetPath $start -Arguments ' + [char]39 + '-Simple' + [char]39
+        $script:Source.Contains($needle) | Should -BeTrue
+    }
+
+    It 'the bat entry point forwards its arguments to the installer' {
         $bat = Join-Path $PWD.Path 'MakeDesktopShortcuts.bat'
         if (-not (Test-Path -LiteralPath $bat)) {
             Set-ItResult -Skipped -Because 'bat entry missing'
             return
         }
         $t = [System.IO.File]::ReadAllText($bat, [System.Text.Encoding]::Default)
-        $t | Should -Match 'New-DesktopShortcuts\.ps1'
+        $t | Should -Match 'New-DesktopShortcuts\.ps1" %\*'
+    }
+}
+
+Describe 'Start.bat mode-lock argument passthrough' {
+    BeforeAll {
+        $script:BatPath = Join-Path $PWD.Path 'Start.bat'
+        $script:Bat = if (Test-Path -LiteralPath $script:BatPath) {
+            [System.IO.File]::ReadAllText($script:BatPath, [System.Text.Encoding]::UTF8)
+        } else { '' }
+    }
+
+    It 'the elevation relaunch forwards all arguments so -Simple survives UAC' {
+        if (-not $script:Bat) { Set-ItResult -Skipped -Because 'Start.bat missing' }
+        $script:Bat | Should -Match "Start-Process cmd -ArgumentList '/c %~dp0Start.bat %\*'"
+    }
+
+    It 'routes -Simple and -Advanced directly to Optimize.ps1' {
+        if (-not $script:Bat) { Set-ItResult -Skipped -Because 'Start.bat missing' }
+        $script:Bat | Should -Match '"%~1"=="-Simple"'
+        $script:Bat | Should -Match '"%~1"=="-Advanced"'
+        $script:Bat | Should -Match 'Optimize\.ps1" -Simple'
+        $script:Bat | Should -Match 'Optimize\.ps1" -Advanced'
     }
 }
 

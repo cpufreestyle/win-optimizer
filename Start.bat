@@ -19,7 +19,7 @@ if %errorlevel% neq 0 (
     echo   需要管理员权限！正在请求提权...
     echo ================================================================
     echo.
-    "%PS%" -Command "Start-Process cmd -ArgumentList '/c %~dp0Start.bat' -Verb RunAs"
+    "%PS%" -Command "Start-Process cmd -ArgumentList '/c %~dp0Start.bat %*' -Verb RunAs"
     exit /b
 )
 
@@ -49,6 +49,21 @@ if exist "%~dp0PC-Optimizer.exe" set exe_path=%~dp0PC-Optimizer.exe
 if exist "%~dp0PC-Optimizer-Debug.exe" if not defined exe_path set exe_path=%~dp0PC-Optimizer-Debug.exe
 if exist "%~dp0PC-Optimizer-Final.exe" if not defined exe_path set exe_path=%~dp0PC-Optimizer-Final.exe
 if exist "%~dp0PC-Optimizer-New.exe" if not defined exe_path set exe_path=%~dp0PC-Optimizer-New.exe
+
+REM 模式锁定：桌面「极简菜单」快捷方式透传 -Simple / -Advanced 时跳过选择菜单
+REM 提权重启会保留 %*，因此提权后 %1 仍能命中这里
+if /i "%~1"=="-Simple" (
+    echo.
+    echo   正在启动极简菜单...
+    "%PS%" -NoProfile -ExecutionPolicy Bypass -File "%~dp0Optimize.ps1" -Simple
+    goto end
+)
+if /i "%~1"=="-Advanced" (
+    echo.
+    echo   正在启动高级菜单...
+    "%PS%" -NoProfile -ExecutionPolicy Bypass -File "%~dp0Optimize.ps1" -Advanced
+    goto end
+)
 
 REM 统一入口：新人只需回车（默认走一键向导），高级用户再选其它模式。
 echo   请选择启动模式（直接回车 = 一键向导）:

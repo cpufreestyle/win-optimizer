@@ -92,7 +92,8 @@ v2.0 合并了原 `windows-utils` 仓库的 4 个实用工具（C盘清理、剪
 
 
 
-不想每次翻目录找启动文件，就先双击 `MakeDesktopShortcuts.bat`（或 `powershell -File .\New-DesktopShortcuts.ps1`）：
+不想每次翻目录找启动文件，就先双击 `MakeDesktopShortcuts.bat`（或 `pwsh -File .\New-DesktopShortcuts.ps1`）。
+想再加一个「永远极简」的菜单入口，就用 `MakeDesktopShortcuts.bat -Simple`（或 `pwsh -File .\New-DesktopShortcuts.ps1 -Simple`）：
 
 
 
@@ -103,6 +104,7 @@ v2.0 合并了原 `windows-utils` 仓库的 4 个实用工具（C盘清理、剪
 | 老电脑优化工具 | 走一键向导：自动体检 → 推荐 → 执行 → 复检（就是下面的方式一） |
 
 | 老电脑优化工具-图形界面 | 直接打开图形界面，鼠标点点就能用（无黑窗，优先 PowerShell 7） |
+| 老电脑优化工具-极简菜单（可选） | 双击 `MakeDesktopShortcuts.bat -Simple` 后额外生成；直接进 CLI 极简菜单，忽略模式记忆，永远只看常用功能 |
 
 
 
@@ -778,7 +780,7 @@ Compact.exe /CompactOS:never
 
 - **桌面快捷方式换上正经的品牌图标**
 
-  - 全新绘制 ssets/app.svg → 生成六尺寸 ssets/app.ico（256/128/64/48/32/16，约 26KB），
+  - 全新绘制 assets/app.svg → 生成六尺寸 assets/app.ico（256/128/64/48/32/16，约 26KB），
 
     苹果风圆角方块 + 白色速度仪表盘指针 + 底部速度线，与应用内浅色主题同色系（#3ba0ff → #0062d6）。
 

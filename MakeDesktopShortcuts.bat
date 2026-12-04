@@ -12,7 +12,7 @@ set "PS=powershell.exe"
 for /f "delims=" %%I in ('where pwsh.exe 2^>nul') do if not defined PWSH set "PWSH=%%I"
 if defined PWSH set "PS=%PWSH%"
 
-"%PS%" -NoProfile -ExecutionPolicy Bypass -File "%~dp0New-DesktopShortcuts.ps1"
+"%PS%" -NoProfile -ExecutionPolicy Bypass -File "%~dp0New-DesktopShortcuts.ps1" %*
 set "RC=%errorlevel%"
 
 echo.
@@ -22,6 +22,7 @@ if not "%RC%"=="0" (
     exit /b %RC%
 )
 echo 已在桌面创建：老电脑优化工具.lnk 与 老电脑优化工具-图形界面.lnk
+echo 提示：加 -Simple 参数可额外创建「极简菜单」快捷方式（锁定常用功能）。
 echo.
 pause
 exit /b 0

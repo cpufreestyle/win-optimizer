@@ -498,10 +498,10 @@ try/catch 里，任何一组抛异常都会走到 catch 分支，整页退回 ok
 
 ### 3.21 桌面快捷方式品牌图标（v3.11.2，2026-11-02）
 
-此前 ssets/app.ico 是从 ps2exe 产物里提取的 PowerShell 默认图标（仅 32×32，766 字节），与「PC 优化」语义无关。
+此前 assets/app.ico 是从 ps2exe 产物里提取的 PowerShell 默认图标（仅 32×32，766 字节），与「PC 优化」语义无关。
 本节把图标品牌化收口：
 
-1. 全新绘制 ssets/app.svg（512 viewBox，苹果风圆角方块，#3ba0ff → #0062d6 纵向渐变，
+1. 全新绘制 assets/app.svg（512 viewBox，苹果风圆角方块，#3ba0ff → #0062d6 纵向渐变，
    白色速度仪表盘 + 指针 + 底部速度线，与应用内 accent 同色系）。
 2. 用 cairosvg 渲染 512/256/128/64/48/32/16 七档 PNG，再用 PIL 合成六尺寸 ICO（约 26KB），
    桌面缩放各档位都不糊。
@@ -915,12 +915,18 @@ v3.10.0（667,648 字节，构建于 PR #26）。`Start.bat` 的 `[E] EXE 程序
 - ~~PR #5 / #6 合并顺序与潜在冲突~~ → 已在本集成分支按 `#5 → #6` 顺序合并，**零冲突**；剩最后一步是你在 GitHub 点 Merge（见 §2）。
 - ~~CLI 双模式每次启动重置回极简，老手要重复按 `A`；桌面快捷方式无法锁定模式~~ → **已于 2026-11-04 收口**（见 §3.23）：
   模式记忆落到 `%LOCALAPPDATA%\PC-Optimizer-7thGen\cli-menu-mode.json`，并新增 `-Simple` / `-Advanced` 启动参数。
-- **剩余可选方向**（2026-11-04 更新，非阻塞）：
-  1. `New-DesktopShortcuts.ps1` 目前两个快捷方式都指向 `Start.bat` / EXE，未透传 `-Simple` / `-Advanced`；
-     若想让桌面图标「永远极简」，可在安装器里加一个 `-Simple` 变体（需同步改测试里「指向两个启动文件」的断言）。
-  2. GUI / WebUI 侧没有「极简 / 高级」概念（图形界面本身就是渐进披露），本轮未动；
-     如要做，建议从「折叠高级设置区」入手，而不是照搬 CLI 的双菜单。
-  3. README 更新日志里 `assets` 字样在历史提交中被写成了 `\x07ssets`（bell 字符），属文档瑕疵，不影响构建。
+- **§7 可选方向收口**（2026-12-04，三项全部处理）：
+  1. ✅ **桌面快捷方式透传 `-Simple` / `-Advanced`**：`Start.bat` 提权重启改为透传 `%*`，
+     并在交互菜单前识别 `%~1`：`-Simple` / `-Advanced` 直接进入 `Optimize.ps1` 对应模式；
+     `New-DesktopShortcuts.ps1` 新增 `[switch]$Simple`，创建第三个「老电脑优化工具-极简菜单.lnk」
+     指向 `Start.bat -Simple`（复用提权链路，双击即锁定极简 CLI 菜单、忽略模式记忆）。
+     `MakeDesktopShortcuts.bat` 透传 `%*` 并提示用法；README 方式零表格补第三行。
+     Pester 新增 5 例（安装器 3 + Start.bat 透传 2），Desktop 组 12/12、透传组 2/2 通过。
+  2. ⏸️ **GUI / WebUI 极简 / 高级概念：决定不做**。GUI 13 项、WebUI 12 项侧边栏均已把「一键向导」置顶，
+     图形界面本身就是渐进披露（向导在前、高级域后置）；再照搬 CLI 的双菜单只会增加认知负担。
+     若后续真有需求，仍建议从「折叠高级设置区」入手，而不是引入模式开关。
+  3. ✅ **README / HANDOFF 的 bell 字符瑕疵**：第 781 行两处 `\x07ssets` 已修为 `assets`，
+     HANDOFF 自身同款两处一并修正；BOM / CRLF 保持不变。
 
 ---
 
