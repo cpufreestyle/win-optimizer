@@ -497,16 +497,83 @@ function Restore-Services {
 # 计算文件夹大小（字节）。
 # 已做空路径防御：Test-Path / Get-ChildItem 的 -Path 参数不允许空值，
 # 否则会抛 "无法将参数绑定到参数 Path，因为该参数是空值"。
+# 流式统计目录体积（只读，不删除任何东西）。
+# 为什么不用 Get-ChildItem -Recurse：
+#   - 它会把整棵树的 FileInfo 全读进内存，13 万个目录的老机器上既是十几秒的阻塞，也是几十 MB 内存；
+#   - 枚举阶段没有任何回调，界面无法显示进度，也无法取消。
+# 这里改成逐目录的显式栈遍历：每个目录单独 try/catch（无权限的子目录只跳过该目录），
+# 不跟随目录联接/符号链接（ReparsePoint，避免成环或删到目标之外），
+# 并且每 TickEvery 个文件或目录回调一次 $Tick，返回 $false 即取消。
+# $Tick 约定：& $Tick <已处理> <总数| -1 表示未知> <阶段 'files'|'dirs'>
+function Measure-FolderContent {
+    param(
+        [string]$Path,
+        [int]$OlderThanDays = 0,
+        [scriptblock]$Tick,
+        [int]$TickEvery = 400
+    )
+    $result = [PSCustomObject]@{
+        bytes     = [double]0
+        files     = 0
+        dirs      = 0
+        cancelled = $false
+        error     = $null
+    }
+    if ([string]::IsNullOrWhiteSpace($Path)) { return $result }
+    if ($TickEvery -lt 1) { $TickEvery = 1 }
+    $root = $null
+    try { $root = New-Object System.IO.DirectoryInfo -ArgumentList $Path } catch {
+        $result.error = $_.Exception.Message
+        return $result
+    }
+    if (-not $root.Exists) { return $result }
+    $cutoff = if ($OlderThanDays -gt 0) { (Get-Date).AddDays(-$OlderThanDays) } else { [DateTime]::MinValue }
+    $stack = New-Object 'System.Collections.Generic.Stack[System.IO.DirectoryInfo]'
+    $stack.Push($root)
+    $sinceTick = 0
+    while ($stack.Count -gt 0) {
+        $dir = $stack.Pop()
+        $result.dirs++
+        # GetFileSystemInfos 一次拿到文件与子目录（每目录 1 次系统调用），比分别 EnumerateFiles /
+        # EnumerateDirectories 快约 1/3，目录数量上十万时差别很明显。
+        $entries = $null
+        try { $entries = $dir.GetFileSystemInfos() } catch { $entries = $null }
+        if ($null -ne $entries) {
+            foreach ($e in $entries) {
+                if ($e -is [System.IO.DirectoryInfo]) {
+                    try {
+                        if (-not ($e.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) { $stack.Push($e) }
+                    } catch { }
+                    continue
+                }
+                try {
+                    if ($cutoff -ne [DateTime]::MinValue -and $e.LastWriteTime -ge $cutoff) { continue }
+                    $result.files++
+                    $result.bytes += [double]$e.Length
+                } catch { continue }
+                $sinceTick++
+                if ($Tick -and $sinceTick -ge $TickEvery) {
+                    $sinceTick = 0
+                    if (-not (& $Tick $result.files $(-1) 'files')) { $result.cancelled = $true; return $result }
+                }
+            }
+        }
+        $sinceTick++
+        if ($Tick -and $sinceTick -ge $TickEvery) {
+            $sinceTick = 0
+            if (-not (& $Tick $result.files $(-1) 'dirs')) { $result.cancelled = $true; return $result }
+        }
+    }
+    return $result
+}
+
 function Get-FolderSize {
     param([string]$Path)
     if ([string]::IsNullOrWhiteSpace($Path)) { return 0 }
     try {
         if (-not (Test-Path -LiteralPath $Path)) { return 0 }
-        # -File：只枚举文件，避免把无 Length 的目录对象也送进 Measure-Object，减少遍历开销
-        $size = (Get-ChildItem -LiteralPath $Path -Recurse -Force -File -ErrorAction SilentlyContinue |
-                 Measure-Object -Property Length -Sum -ErrorAction SilentlyContinue).Sum
-        if ($null -eq $size) { return 0 }
-        return [double]$size
+        # 走流式统计：不把整棵树读成 FileInfo 数组，老机械盘上大目录不会把内存顶满
+        return [double](Measure-FolderContent -Path $Path).bytes
     } catch { return 0 }
 }
 
@@ -606,7 +673,8 @@ function Remove-FolderContent {
         [switch]$WhatIf,
         [switch]$AsCount,
         [int]$OlderThanDays = 0,
-        [scriptblock]$Tick
+        [scriptblock]$Tick,
+        [int]$TickEvery = 50
     )
     $result = [PSCustomObject]@{
         deleted     = 0
@@ -617,51 +685,83 @@ function Remove-FolderContent {
         error       = $null
         failedPaths = [System.Collections.Generic.List[string]]::new()
     }
-    if ([string]::IsNullOrWhiteSpace($Path) -or -not (Test-Path -LiteralPath $Path)) {
+    if ([string]::IsNullOrWhiteSpace($Path)) {
         if ($AsCount) { return 0 }
         return $result
     }
-    try {
-        $files = @(Get-ChildItem -LiteralPath $Path -Recurse -Force -File -ErrorAction SilentlyContinue)
-        if ($OlderThanDays -gt 0) {
-            $cutoff = (Get-Date).AddDays(-$OlderThanDays)
-            $files = @($files | Where-Object { $_.LastWriteTime -lt $cutoff })
-        }
-        $total = $files.Count
-        $done = 0
-        foreach ($file in $files) {
-            $done++
-            if ($WhatIf) {
-                $result.deleted++
-                $result.bytes += [double]$file.Length
-            } else {
+    if ($TickEvery -lt 1) { $TickEvery = 1 }
+    $root = $null
+    try { $root = New-Object System.IO.DirectoryInfo -ArgumentList $Path } catch {
+        $result.error = $_.Exception.Message
+        if ($AsCount) { return 0 }
+        return $result
+    }
+    if (-not $root.Exists) {
+        if ($AsCount) { return 0 }
+        return $result
+    }
+    $cutoff = if ($OlderThanDays -gt 0) { (Get-Date).AddDays(-$OlderThanDays) } else { [DateTime]::MinValue }
+    # 边遍历边删：不再先把整棵树的文件读进内存（大目录时那一步本身就是十几秒的无反馈阻塞）
+    $dirList = [System.Collections.Generic.List[string]]::new()
+    $stack = New-Object 'System.Collections.Generic.Stack[System.IO.DirectoryInfo]'
+    $stack.Push($root)
+    $sinceTick = 0
+    while ($stack.Count -gt 0) {
+        $dir = $stack.Pop()
+        if (-not $WhatIf -and $dir.FullName -ne $root.FullName) { $dirList.Add($dir.FullName) | Out-Null }
+        $entries = $null
+        try { $entries = $dir.GetFileSystemInfos() } catch { $entries = $null }
+        if ($null -ne $entries) {
+            foreach ($e in $entries) {
+                if ($e -is [System.IO.DirectoryInfo]) {
+                    try {
+                        if (-not ($e.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) { $stack.Push($e) }
+                    } catch { }
+                    continue
+                }
+                $length = [double]0
                 try {
-                    Remove-Item -LiteralPath $file.FullName -Force -ErrorAction Stop
+                    if ($cutoff -ne [DateTime]::MinValue -and $e.LastWriteTime -ge $cutoff) { continue }
+                    $length = [double]$e.Length
+                } catch { continue }
+                if ($WhatIf) {
                     $result.deleted++
-                    $result.bytes += [double]$file.Length
-                } catch {
-                    $result.failed++
-                    $result.failedPaths.Add($file.FullName) | Out-Null
+                    $result.bytes += $length
+                } else {
+                    try {
+                        try { [System.IO.File]::Delete($e.FullName) }
+                        catch [System.UnauthorizedAccessException] {
+                            # 只读文件：Remove-Item -Force 会先清属性，这里显式补上同样的语义
+                            [System.IO.File]::SetAttributes($e.FullName, [System.IO.FileAttributes]::Normal)
+                            [System.IO.File]::Delete($e.FullName)
+                        }
+                        $result.deleted++
+                        $result.bytes += $length
+                    } catch {
+                        $result.failed++
+                        $result.failedPaths.Add($e.FullName) | Out-Null
+                    }
+                }
+                $sinceTick++
+                if ($Tick -and $sinceTick -ge $TickEvery) {
+                    $sinceTick = 0
+                    if (-not (& $Tick $result.deleted $(-1) 'files')) { $result.cancelled = $true; break }
                 }
             }
-            if ($Tick -and ((($done % 50) -eq 0) -or ($done -eq $total))) {
-                if (-not (& $Tick $done $total)) { $result.cancelled = $true; break }
+        }
+        if ($result.cancelled) { break }
+    }
+    # 空目录收尾：一次性反向删除。路径升序排序后倒序遍历，子目录必然先于父目录；
+    # Directory.Delete(dir, $false) 在非空时直接抛异常，比逐个 Get-ChildItem 判空快一个数量级。
+    if (-not $WhatIf -and -not $result.cancelled -and $dirList.Count -gt 0) {
+        # 用序数比较（Ordinal）：它能保证「父路径一定排在子路径之前」，倒序遍历即子目录先删
+        $dirList.Sort([System.StringComparer]::Ordinal)
+        for ($di = $dirList.Count - 1; $di -ge 0; $di--) {
+            try { [System.IO.Directory]::Delete($dirList[$di], $false); $result.dirs++ } catch { }
+            if ($Tick -and (($di % 2000) -eq 0)) {
+                if (-not (& $Tick $result.deleted $(-1) 'dirs')) { $result.cancelled = $true; break }
             }
         }
-        if (-not $WhatIf -and -not $result.cancelled) {
-            $dirs = @(Get-ChildItem -LiteralPath $Path -Recurse -Force -Directory -ErrorAction SilentlyContinue |
-                      Sort-Object @{Expression = { $_.FullName.Length }; Descending = $true})
-            foreach ($dir in $dirs) {
-                try {
-                    if (@(Get-ChildItem -LiteralPath $dir.FullName -Force -ErrorAction Stop).Count -eq 0) {
-                        Remove-Item -LiteralPath $dir.FullName -Force -ErrorAction Stop
-                        $result.dirs++
-                    }
-                } catch { Write-OptLog ("[清理] 空目录移除失败 {0}: {1}" -f $dir.FullName, $_.Exception.Message) 'WARN' }
-            }
-        }
-    } catch {
-        $result.error = $_.Exception.Message
     }
     if ($AsCount) { return $result.deleted }
     return $result

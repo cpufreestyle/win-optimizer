@@ -45,7 +45,8 @@ try {
         $i = 0
         foreach ($d in $cleanDefs) {
             $i++
-            $sizeMB = [math]::Round((Remove-FolderContent -Path $d.Path -OlderThanDays $OlderThanDays -WhatIf).bytes / 1MB, 2)
+            # 只读统计走 Measure-FolderContent（流式遍历，不把整棵树读进内存）
+            $sizeMB = [math]::Round((Measure-FolderContent -Path $d.Path -OlderThanDays $OlderThanDays).bytes / 1MB, 2)
             $list += [PSCustomObject]@{
                 index = $i
                 key   = $d.Key
