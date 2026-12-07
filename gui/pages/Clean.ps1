@@ -1,5 +1,7 @@
 ﻿function Build-CleanPage {
     $page = $script:Pages["Clean"]
+    # 重建页面时先停掉上一轮的后台体积统计，避免两个 Runspace 同时扫盘
+    if (Get-Command Stop-CleanSizeScan -ErrorAction SilentlyContinue) { Stop-CleanSizeScan }
     $page.Controls.Clear()
 
     $lblTitle = New-Label "垃圾文件清理" 20 56 500 30 $Fonts.Header $Theme.TextBright
@@ -122,6 +124,10 @@
 
     $script:BtnClean.Add_Click({
         try {
+        # 开始清理前停掉后台体积统计：既避免两个任务同时扫盘，也避免旧结果回填列表
+        Stop-CleanSizeScan
+        # 清理会改变各目录占用，旧的体积缓存作废
+        $script:CleanSizeCache = $null
         $this.Enabled = $false
         $this.Text = "正在清理..."
         $script:CleanCancel = $false
@@ -154,9 +160,15 @@
             Invoke-UIRefresh
 
             $tick = {
-                param($done, $total)
-                $pct = if ($total -gt 0) { [math]::Round(($done / $total) * 100) } else { 100 }
-                $script:LblCleanProgress.Text = "[$doneItems/$totalItems] $($item.Name)：$done/$total（$pct%）"
+                param($done, $total, $phase)
+                $unit = if ($phase -eq 'dirs') { ' 个目录' } else { ' 个文件' }
+                if ($total -gt 0) {
+                    $pct = [math]::Round(($done / $total) * 100)
+                    $script:LblCleanProgress.Text = "[$doneItems/$totalItems] $($item.Name)：$done/$total（$pct%）"
+                } else {
+                    # 流式遍历事先不知道总数（传 -1），只报已处理量，避免为了算总数多扫一遍盘
+                    $script:LblCleanProgress.Text = "[$doneItems/$totalItems] $($item.Name)：已处理 $done$unit"
+                }
                 Invoke-UIRefresh
                 return (-not $script:CleanCancel)
             }
@@ -278,7 +290,9 @@
     $page.Controls.Add($script:BtnCancelClean)
     $page.Controls.Add($script:LblCleanProgress)
 
-    # 列表显示后再统计各目录体积：启动阶段不再遍历磁盘，避免老机械盘上卡住几秒
+    # 列表显示后再统计各目录体积：启动阶段不遍历磁盘。
+    # 统计本身必须放到后台 Runspace：C:\Windows\SoftwareDistribution\Download 这类目录
+    # 在老机器上可能有十几万个空子目录，单是枚举就要十几秒，同步跑会让窗口直接「未响应」。
     if ($null -ne $script:CleanSizeTimer) {
         try { $script:CleanSizeTimer.Stop(); $script:CleanSizeTimer.Dispose() } catch { }
         $script:CleanSizeTimer = $null
@@ -294,23 +308,190 @@
     $script:CleanSizeTimer.Start()
 }
 
-# 刷新清理列表里的目录体积（保留勾选状态）
+# 停掉后台体积统计（切换页面 / 重建页面 / 开始清理时调用）
+function Stop-CleanSizeScan {
+    if ($null -ne $script:CleanSizeLoader) {
+        try { $script:CleanSizeLoader.PowerShell.Stop() } catch { }
+        try { $script:CleanSizeLoader.PowerShell.Dispose() } catch { }
+        $script:CleanSizeLoader = $null
+    }
+    if ($null -ne $script:CleanSizePollTimer) {
+        try { $script:CleanSizePollTimer.Stop(); $script:CleanSizePollTimer.Dispose() } catch { }
+        $script:CleanSizePollTimer = $null
+    }
+}
+
+# 刷新清理列表里的目录体积（保留勾选状态）。体积在后台算，界面只负责显示「计算中…」。
 function Update-CleanSizes {
     if ($null -eq $script:CleanListBox -or $null -eq $script:CleanItems) { return }
+    $ageDays = if ($script:ChkAgedOnly -and $script:ChkAgedOnly.Checked) { 7 } else { 0 }
+    # 10 分钟内同一口径的统计结果直接复用：切换「只清理旧文件」时不必反复扫盘
+    $cache = $script:CleanSizeCache
+    if ($null -ne $cache -and $cache.aged -eq $ageDays -and
+        $null -ne $cache.at -and ((Get-Date) - $cache.at).TotalMinutes -lt 10) {
+        Apply-CleanSizeResults -Results $cache.items
+        return
+    }
+    Stop-CleanSizeScan
+    for ($i = 0; $i -lt $script:CleanItems.Count; $i++) {
+        if ($i -lt $script:CleanListBox.Items.Count) {
+            $script:CleanListBox.Items[$i] = "$($script:CleanItems[$i].Name) — 计算中…"
+        }
+    }
+    if ($null -ne $script:LblCleanProgress) { $script:LblCleanProgress.Text = '正在后台统计各目录体积…' }
+    $paths = @($script:CleanItems | ForEach-Object { $_.Path })
+    $libPath = Join-Path $script:ProjectRoot 'lib\Optimize.Core.ps1'
+    $scanScript = @'
+param($LibPath, $Paths, $AgedDays)
+$ErrorActionPreference = 'SilentlyContinue'
+if (Test-Path -LiteralPath $LibPath) { . $LibPath }
+# 单独拷走 EXE、没有 lib 目录时的兜底实现（EXE 里函数是内联的，但 Runspace 是独立作用域）
+if (-not (Get-Command Measure-FolderContent -ErrorAction SilentlyContinue)) {
+    function Measure-FolderContent {
+        param([string]$Path, [int]$OlderThanDays = 0)
+        $m = [PSCustomObject]@{ bytes = [double]0; files = 0; dirs = 0; error = $null }
+        if ([string]::IsNullOrWhiteSpace($Path) -or -not (Test-Path -LiteralPath $Path)) { return $m }
+        $cutoff = if ($OlderThanDays -gt 0) { (Get-Date).AddDays(-$OlderThanDays) } else { [DateTime]::MinValue }
+        try {
+            foreach ($f in (Get-ChildItem -LiteralPath $Path -Recurse -Force -File -ErrorAction SilentlyContinue)) {
+                try {
+                    if ($cutoff -ne [DateTime]::MinValue -and $f.LastWriteTime -ge $cutoff) { continue }
+                    $m.files++
+                    $m.bytes += [double]$f.Length
+                } catch { continue }
+            }
+        } catch { $m.error = $_.Exception.Message }
+        return $m
+    }
+}
+for ($i = 0; $i -lt $Paths.Count; $i++) {
+    $p = $Paths[$i]
+    $bytes = [double]0
+    $fileCount = 0
+    $err = $null
+    try {
+        $m = Measure-FolderContent -Path $p -OlderThanDays $AgedDays
+        if ($null -ne $m) { $bytes = [double]$m.bytes; $fileCount = [int]$m.files; $err = $m.error }
+    } catch { $err = $_.Exception.Message }
+    # 每算完一项立刻输出：界面可以逐项回填，不必等最慢的目录扫完才看到结果
+    [PSCustomObject]@{ index = $i; bytes = $bytes; files = $fileCount; error = $err }
+}
+'@
+    $ps = $null
+    $script:CleanSizeRows = New-Object System.Collections.ArrayList
+    try {
+        $ps = [powershell]::Create()
+        $ps.AddScript($scanScript) | Out-Null
+        $ps.AddParameter('LibPath', $libPath) | Out-Null
+        $ps.AddParameter('Paths', $paths) | Out-Null
+        $ps.AddParameter('AgedDays', $ageDays) | Out-Null
+        $input = New-Object 'System.Management.Automation.PSDataCollection[psobject]'
+        $output = New-Object 'System.Management.Automation.PSDataCollection[psobject]'
+        # BeginInvoke(输入, 输出)：输出集合是增量可见的，定时器里可以边跑边取
+        $script:CleanSizeLoader = @{
+            PowerShell = $ps
+            Handle     = $ps.BeginInvoke($input, $output)
+            Output     = $output
+            Received   = 0
+        }
+    } catch {
+        try { if ($null -ne $ps) { $ps.Dispose() } } catch { }
+        $script:CleanSizeLoader = $null
+        Apply-CleanSizeResults -Results $null
+        return
+    }
+    $script:CleanSizePollTimer = New-Object System.Windows.Forms.Timer
+    $script:CleanSizePollTimer.Interval = 350
+    $script:CleanSizePollTimer.Add_Tick({
+        param($Sender, $e)
+        $loader = $script:CleanSizeLoader
+        if ($null -eq $loader) {
+            try { $Sender.Stop(); $Sender.Dispose() } catch { }
+            $script:CleanSizePollTimer = $null
+            return
+        }
+        $state = $loader.PowerShell.InvocationStateInfo.State
+        if ($state -eq [System.Management.Automation.PSInvocationState]::Running -or
+            $state -eq [System.Management.Automation.PSInvocationState]::NotStarted) {
+            $script:CleanSizeLoader = Receive-CleanSizeRows -Loader $loader
+            return
+        }
+        try { $Sender.Stop(); $Sender.Dispose() } catch { }
+        $script:CleanSizePollTimer = $null
+        $loader = Receive-CleanSizeRows -Loader $loader
+        try { if ($state -eq [System.Management.Automation.PSInvocationState]::Completed) { [void]$loader.PowerShell.EndInvoke($loader.Handle) } } catch { }
+        try { $loader.PowerShell.Dispose() } catch { }
+        $script:CleanSizeLoader = $null
+        if ($script:CleanSizeRows.Count -gt 0) {
+            $script:CleanSizeCache = @{ aged = $ageDays; items = @($script:CleanSizeRows); at = (Get-Date) }
+        }
+        if ($null -ne $script:LblCleanProgress) { $script:LblCleanProgress.Text = '就绪' }
+    })
+    $script:CleanSizePollTimer.Start()
+}
+
+# 从后台 Runspace 的输出集合里取出新算好的条目并逐行回填
+function Receive-CleanSizeRows {
+    param($Loader)
+    if ($null -eq $Loader) { return $Loader }
+    $out = $Loader.Output
+    while ($Loader.Received -lt $out.Count) {
+        $item = $null
+        try { $item = $out[$Loader.Received] } catch { break }
+        $Loader.Received++
+        if ($null -eq $item) { continue }
+        $idx = -1
+        try { $idx = [int]$item.index } catch { $idx = -1 }
+        if ($idx -lt 0 -or $idx -ge $script:CleanItems.Count) { continue }
+        while ($script:CleanSizeRows.Count -le $idx) { $script:CleanSizeRows.Add($null) | Out-Null }
+        $script:CleanSizeRows[$idx] = $item
+        Set-CleanSizeRow -Index $idx -Result $item
+    }
+    return $Loader
+}
+
+# 更新单行体积（保留该行原本的勾选状态）
+function Set-CleanSizeRow {
+    param([int]$Index, $Result)
+    if ($null -eq $script:CleanListBox -or $null -eq $script:CleanItems) { return }
+    if ($Index -lt 0 -or $Index -ge $script:CleanListBox.Items.Count) { return }
+    $wasChecked = [bool]$script:CleanListBox.GetItemChecked($Index)
+    $name = $script:CleanItems[$Index].Name
+    if ($null -eq $Result) {
+        $text = "$name — 未知"
+    } elseif ($Result.error) {
+        $text = "$name — 无法读取（$($Result.error)）"
+    } else {
+        $text = '{0} — {1} MB（{2} 个文件）' -f $name, [math]::Round([double]$Result.bytes / 1MB, 2), [int]$Result.files
+    }
+    $script:CleanListBox.Items[$Index] = $text
+    $script:CleanListBox.SetItemChecked($Index, $wasChecked)
+}
+
+# 把后台统计结果填进列表（保留用户此前的勾选状态）
+function Apply-CleanSizeResults {
+    param($Results)
+    if ($null -eq $script:CleanListBox -or $null -eq $script:CleanItems) { return }
+    if ($null -ne $script:LblCleanProgress) { $script:LblCleanProgress.Text = '就绪' }
     $checked = @()
     for ($i = 0; $i -lt $script:CleanListBox.Items.Count; $i++) {
         $checked += [bool]$script:CleanListBox.GetItemChecked($i)
     }
+    $arr = @($Results)
     for ($i = 0; $i -lt $script:CleanItems.Count; $i++) {
         if ($i -ge $script:CleanListBox.Items.Count) { break }
-        try {
-        $ageDays = if ($script:ChkAgedOnly -and $script:ChkAgedOnly.Checked) { 7 } else { 0 }
-        $size = (Remove-FolderContent -Path $script:CleanItems[$i].Path -OlderThanDays $ageDays -WhatIf).bytes
-            $sizeMB = [math]::Round($size / 1MB, 2)
-            $script:CleanListBox.Items[$i] = "$($script:CleanItems[$i].Name) — ${sizeMB} MB"
-        } catch {
-            $script:CleanListBox.Items[$i] = "$($script:CleanItems[$i].Name) — 未知"
+        $name = $script:CleanItems[$i].Name
+        if ($arr.Count -le $i -or $null -eq $arr[$i]) {
+            $script:CleanListBox.Items[$i] = "$name — 未知"
+            continue
         }
+        $it = $arr[$i]
+        if ($it.error) {
+            $script:CleanListBox.Items[$i] = "$name — 无法读取（$($it.error)）"
+            continue
+        }
+        $mb = [math]::Round([double]$it.bytes / 1MB, 2)
+        $script:CleanListBox.Items[$i] = "{0} — {1} MB（{2} 个文件）" -f $name, $mb, [int]$it.files
     }
     for ($i = 0; $i -lt $script:CleanListBox.Items.Count; $i++) {
         if ($i -lt $checked.Count) { $script:CleanListBox.SetItemChecked($i, $checked[$i]) }

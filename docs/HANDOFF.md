@@ -664,6 +664,47 @@ lib 侧 6 个（默认 simple / 磁盘往返 / 非法值抛错 / 损坏文件降
 - **推论**：交接时若见到「某台机器上 CRLF 用例失败而 CI 绿」，先 `git ls-files --eol` 看是不是 `w/mixed` 历史遗留，
   不要改测试、也不要去「修」`.gitattributes`。
 
+### 3.26 修复「点垃圾清理就卡死」：体积统计移出 UI 线程（v3.11.16，2026-12-07）
+
+**现象**：双击桌面图标 → 点左侧「垃圾清理」→ 窗口直接「未响应」十几秒，期间点不动任何东西。
+
+**根因（两个叠加）**：
+
+1. `gui/pages/Clean.ps1` 的 `Update-CleanSizes` 在 **UI 线程**上逐个目录调用
+   `Remove-FolderContent -WhatIf` 统计体积。
+2. `Remove-FolderContent` 内部用 `Get-ChildItem -Recurse`，**先把整棵树读成 FileInfo 数组**再逐项处理；
+   而 `C:\Windows\SoftwareDistribution\Download` 在本机实测有 **132,685 个子目录、0 个文件**，
+   单是枚举就要 **18.7 秒**。旧实现的进度回调只在文件循环里触发，所以这种「只有空目录」的目录
+   既没有进度也无法取消。
+
+**修复**：
+
+| 层 | 改动 |
+|----|------|
+| `lib/Optimize.Core.ps1` | 新增 `Measure-FolderContent`：显式栈流式遍历，逐目录 `GetFileSystemInfos()`（每目录 1 次系统调用），无权限目录只跳过该目录，不跟随 ReparsePoint；每处理 N 个文件**或目录**回调一次 `$Tick <done> <-1 未知总数> <'files'|'dirs'>` |
+| `Remove-FolderContent` | 改为边遍历边删（不再缓冲整棵树）；只读文件走 `File.Delete` → 清属性 → 重试（保持 `Remove-Item -Force` 语义）；空目录收尾改为路径 Ordinal 升序 + 倒序 `Directory.Delete(p,$false)`（子目录必然先于父目录），不再逐个 `Get-ChildItem` 判空 |
+| `Get-FolderSize` | 改走 `Measure-FolderContent`，避免大目录把 FileInfo 数组读进内存 |
+| `gui/pages/Clean.ps1` | 体积统计移到后台 `[powershell]::Create()` + `BeginInvoke($input,$output)` 的独立 Runspace，`PSDataCollection` 增量输出，UI 定时器逐项回填；加 10 分钟同口径缓存；开始清理/重建页面时 `Stop-CleanSizeScan` |
+| `webui/ps/02_clean.ps1` | 扫描预估体积同样改走 `Measure-FolderContent` |
+
+**真机验证（修复前后对比，同一台机器）**：
+
+| 指标 | 修复前 | 修复后 |
+|------|--------|--------|
+| 打开清理页 | UI 线程冻结 ~19 s（未响应） | 首个目录体积 **0.34 s** 出现 |
+| 事件循环最大停顿 | 十几秒 | **89 ~ 177 ms**（8 次采样） |
+| 8 个目标回填 | 卡住时完全不更新 | 全部正确回填，0 行残留「计算中」 |
+
+验证脚本 `_scratch/verify-clean.ps1`（gitignore，不入库）：无头构建真实 GUI → 显示 Clean 页 →
+50 ms 心跳定时器 + `DoEvents` 泵消息 → 统计最大事件循环停顿与各项回填结果。
+
+**维护提醒**：
+- 任何「打开页面就要遍历磁盘」的统计都不要放在 UI 线程；`Dashboard.ps1` / `UpdateCheck.ps1`
+  已有同样的 `[powershell]::Create()` + Timer 轮询范式，照抄即可（不要用裸 .NET Thread 跑 PS 脚本块）。
+- 遍历目录一律跳过 `ReparsePoint`；`Get-ChildItem -Recurse` 在旧版 PowerShell 下遇到目录联接可能成环。
+- 后台 Runspace 是独立作用域：EXE 里函数虽然是内联的，但 Runspace 里**看不到**，需要 dot-source lib；
+  单独拷走 EXE（没有 `lib\`）时用 Clean.ps1 里的内联兜底实现。
+
 ## 4. 三端文件地图（按域）
 
 > 命名约定：CLI = `NN-Name.ps1`，GUI 页面 = `gui/pages/Name.ps1`，WebUI = `NN_name.ps1`。

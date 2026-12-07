@@ -4755,3 +4755,104 @@ Describe 'Optimize.ps1 exposes M menu item for program migration' {
         $script:MenuText | Should -Match 'C 盘程序迁移到 D 盘'
     }
 }
+
+Describe 'Optimize.Core streaming folder scan and clean (no UI-thread freeze)' {
+    BeforeAll {
+        . (Join-Path $PWD.Path 'lib\Optimize.Core.ps1')
+    }
+
+    It 'Measure-FolderContent sums file sizes and counts without buffering the tree' {
+        $tmp = Join-Path $env:TEMP ('measure_' + (New-Guid).ToString('N'))
+        $sub = Join-Path $tmp 'sub'
+        New-Item -ItemType Directory -Path $sub -Force | Out-Null
+        Set-Content -Path (Join-Path $tmp 'a.bin') -Value ('A' * 100) -NoNewline
+        Set-Content -Path (Join-Path $sub 'b.bin') -Value ('B' * 250) -NoNewline
+        try {
+            $m = Measure-FolderContent -Path $tmp
+            $m.files | Should -Be 2
+            $m.bytes | Should -Be 350
+            $m.dirs  | Should -Be 2
+        } finally { Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    It 'Measure-FolderContent honours OlderThanDays' {
+        $tmp = Join-Path $env:TEMP ('measure_aged_' + (New-Guid).ToString('N'))
+        New-Item -ItemType Directory -Path $tmp -Force | Out-Null
+        $oldF = Join-Path $tmp 'old.bin'
+        $newF = Join-Path $tmp 'new.bin'
+        Set-Content -Path $oldF -Value ('O' * 100) -NoNewline
+        Set-Content -Path $newF -Value ('N' * 100) -NoNewline
+        (Get-Item $oldF).LastWriteTime = (Get-Date).AddDays(-30)
+        try {
+            $m = Measure-FolderContent -Path $tmp -OlderThanDays 7
+            $m.files | Should -Be 1
+            $m.bytes | Should -Be 100
+        } finally { Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    It 'Measure-FolderContent ticks on directories even when there are no files' {
+        # 回归：SoftwareDistribution\Download 这类目录有十几万个空子目录、0 个文件，
+        # 旧实现只在文件循环里回调，界面既没有进度也无法取消。
+        $tmp = Join-Path $env:TEMP ('dirs_only_' + (New-Guid).ToString('N'))
+        $deep = $tmp
+        for ($i = 1; $i -le 6; $i++) {
+            $deep = Join-Path $deep "d$i"
+            New-Item -ItemType Directory -Path $deep -Force | Out-Null
+        }
+        try {
+            $script:Phases = @()
+            $r = Measure-FolderContent -Path $tmp -TickEvery 1 -Tick {
+                param($done, $total, $phase)
+                $script:Phases += $phase
+                return $false
+            }
+            $r.cancelled | Should -BeTrue
+            $r.files | Should -Be 0
+            @($script:Phases) | Should -Contain 'dirs'
+        } finally { Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    It 'Remove-FolderContent deletes read-only files (parity with Remove-Item -Force)' {
+        $tmp = Join-Path $env:TEMP ('ro_clean_' + (New-Guid).ToString('N'))
+        New-Item -ItemType Directory -Path $tmp -Force | Out-Null
+        $ro = Join-Path $tmp 'ro.tmp'
+        Set-Content -Path $ro -Value ('R' * 10) -NoNewline
+        (Get-Item $ro).Attributes = [System.IO.FileAttributes]::ReadOnly
+        try {
+            $r = Remove-FolderContent -Path $tmp
+            $r.deleted | Should -Be 1
+            $r.failed  | Should -Be 0
+            Test-Path -LiteralPath $ro | Should -BeFalse
+        } finally { Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    It 'Remove-FolderContent removes emptied subdirectories but keeps the root' {
+        $tmp = Join-Path $env:TEMP ('dirs_clean_' + (New-Guid).ToString('N'))
+        $leaf = Join-Path $tmp 'a\b\c'
+        New-Item -ItemType Directory -Path $leaf -Force | Out-Null
+        Set-Content -Path (Join-Path $leaf 'f.txt') -Value 'x' -NoNewline
+        try {
+            $r = Remove-FolderContent -Path $tmp
+            $r.deleted | Should -Be 1
+            $r.dirs    | Should -Be 3
+            Test-Path -LiteralPath (Join-Path $tmp 'a') | Should -BeFalse
+            Test-Path -LiteralPath $tmp | Should -BeTrue
+        } finally { Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+}
+
+Describe 'GUI clean page never scans folder sizes on the UI thread' {
+    BeforeAll {
+        $script:CleanPageText = [System.IO.File]::ReadAllText((Join-Path $PWD.Path 'gui\pages\Clean.ps1'))
+    }
+
+    It 'runs the size scan in a background PowerShell runspace' {
+        $script:CleanPageText | Should -Match '\[powershell\]::Create\(\)'
+        $script:CleanPageText | Should -Match 'BeginInvoke'
+        $script:CleanPageText | Should -Match 'Measure-FolderContent'
+    }
+
+    It 'no longer walks directories synchronously from the click handler' {
+        $script:CleanPageText | Should -Not -Match 'Remove-FolderContent -Path \$script:CleanItems\[\$i\]\.Path'
+    }
+}
