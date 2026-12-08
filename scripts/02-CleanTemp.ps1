@@ -134,7 +134,25 @@ foreach ($dump in $dumpFiles) {
 # 11. 传递优化文件 (Delivery Optimization)
 Clean-Folder (Join-Path $env:WINDIR "SoftwareDistribution\DeliveryOptimization") "传递优化缓存"
 
-# 12. 旧版 Windows 更新文件
+# 12. 深度清理：Windows 组件存储（WinSxS）+ 旧版驱动包
+# 老机器的 WinSxS 常有十几 GB，但**绝不能手工删目录**，只能走 DISM 官方流程。
+# 命令行下默认不做（耗时且会动系统组件），需要时显式回车确认。
+$deepAnswer = Read-Host "`n  是否执行深度清理（Windows 组件存储 + 旧版驱动，可能需要几分钟）？(Y=是 / N=否)"
+if ($deepAnswer -match '^[Yy]') {
+    $deepReset = Read-Host "  是否同时删除更新回滚副本（释放更多，但已安装的旧更新将无法卸载）？(Y=是 / N=否)"
+    $useReset = ($deepReset -match '^[Yy]')
+    Write-Host "  [处理] 组件存储深度清理（DISM）..." -ForegroundColor Yellow
+    $deep = Invoke-ComponentStoreCleanup -ResetBase:$useReset
+    if ($deep -and $deep.ok) {
+        $script:totalFreed += [double]($deep.freedMB * 1MB)
+        $freedGB = [math]::Round($deep.freedMB / 1024, 2)
+        Write-Host "  [完成] $($deep.message)，C 盘可用空间增加 ${freedGB} GB" -ForegroundColor Green
+    } else {
+        Write-Host "  [跳过] 深度清理：$($deep.error)" -ForegroundColor Yellow
+    }
+}
+
+# 13. 旧版 Windows 更新文件
 try {
     $oldWin = "C:\Windows.old"
     if (Test-Path $oldWin) {

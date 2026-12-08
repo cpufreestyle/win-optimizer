@@ -1,5 +1,5 @@
 {
-  "version": "3.11.17",
+  "version": "3.11.18",
     "description": "老电脑优化配置文件",
     "services": {
         "safe_to_disable": [
@@ -114,13 +114,38 @@
         "\\Microsoft\\Windows\\DiskDiagnostic\\Microsoft-Windows-DiskDiagnosticDataCollector"
     ],
     "clean_targets": [
-        { "key": "temp",     "name": "Windows 系统临时文件",     "path": "C:\\Windows\\Temp",                                   "web": true },
-        { "key": "usertemp", "name": "用户临时文件",             "path": "%TEMP%",                                              "web": true },
-        { "key": "prefetch", "name": "预读取文件",               "path": "C:\\Windows\\Prefetch",                               "web": true },
-        { "key": "wsus",     "name": "Windows Update 下载缓存",  "path": "C:\\Windows\\SoftwareDistribution\\Download",         "web": true },
-        { "key": "thumb",    "name": "缩略图缓存",               "path": "%LOCALAPPDATA%\\Microsoft\\Windows\\Explorer",        "web": true },
-        { "key": "wer",      "name": "Windows 错误报告",         "path": "%PROGRAMDATA%\\Microsoft\\Windows\\WER",              "web": true },
-        { "key": "cbs",      "name": "CBS 组件日志",             "path": "C:\\Windows\\Logs\\CBS",                              "web": true },
-        { "key": "delivery", "name": "传递优化缓存",             "path": "C:\\Windows\\SoftwareDistribution\\DeliveryOptimization", "web": true }
+        { "key": "temp",       "group": "系统临时",      "name": "Windows 系统临时文件",    "path": "C:\\Windows\\Temp",                                       "web": true },
+        { "key": "usertemp",   "group": "系统临时",      "name": "用户临时文件",            "path": "%TEMP%",                                                  "web": true },
+        { "key": "prefetch",   "group": "系统临时",      "name": "预读取文件",             "path": "C:\\Windows\\Prefetch",                                   "web": true },
+        { "key": "wsus",       "group": "系统临时",      "name": "Windows Update 下载缓存", "path": "C:\\Windows\\SoftwareDistribution\\Download",             "web": true },
+        { "key": "delivery",   "group": "系统临时",      "name": "传递优化缓存",            "path": "C:\\Windows\\SoftwareDistribution\\DeliveryOptimization", "web": true },
+        { "key": "dism",       "group": "系统日志",      "name": "DISM 映像清理日志",       "path": "C:\\Windows\\Logs\\DISM",                                 "web": true },
+        { "key": "panther",    "group": "系统日志",      "name": "系统安装/升级日志",         "path": "C:\\Windows\\Panther",                                    "web": true },
+        { "key": "mosetup",    "group": "系统日志",      "name": "升级安装日志",            "path": "C:\\Windows\\Logs\\MoSetup",                              "web": true },
+        { "key": "wulog",      "group": "系统日志",      "name": "Windows 更新日志",      "path": "C:\\Windows\\Logs\\WindowsUpdate",                        "web": true },
+        { "key": "cbs",        "group": "系统日志",      "name": "CBS 组件日志",          "path": "C:\\Windows\\Logs\\CBS",                                  "web": true },
+        { "key": "minidump",   "group": "崩溃转储",      "name": "小型内存转储",            "path": "C:\\Windows\\Minidump",                                   "web": true },
+        { "key": "lker",       "group": "崩溃转储",      "name": "内核转储报告",            "path": "C:\\Windows\\LiveKernelReports",                          "web": true },
+        { "key": "crashdump",  "group": "崩溃转储",      "name": "程序崩溃转储",            "path": "%LOCALAPPDATA%\\CrashDumps",                              "web": true },
+        { "key": "wer",        "group": "系统缓存",      "name": "Windows 错误报告",      "path": "%PROGRAMDATA%\\Microsoft\\Windows\\WER",                  "web": true },
+        { "key": "downpf",     "group": "系统缓存",      "name": "下载的程序文件",           "path": "C:\\Windows\\Downloaded Program Files",                   "web": true },
+        { "key": "thumb",      "group": "用户缓存",      "name": "缩略图与图标缓存",          "path": "%LOCALAPPDATA%\\Microsoft\\Windows\\Explorer",            "web": true },
+        { "key": "webcache",   "group": "用户缓存",      "name": "浏览器 Web 缓存",        "path": "%LOCALAPPDATA%\\Microsoft\\Windows\\WebCache",            "web": true },
+        { "key": "inetcache",  "group": "用户缓存",      "name": "IE/网络临时缓存",         "path": "%LOCALAPPDATA%\\Microsoft\\Windows\\INetCache",           "web": true },
+        { "key": "burn",       "group": "用户缓存",      "name": "浏览器下载临时区",          "path": "%LOCALAPPDATA%\\Microsoft\\Windows\\Burn",                "web": true },
+        { "key": "d3dscache",  "group": "用户缓存",      "name": "DirectX 着色器缓存",     "path": "%LOCALAPPDATA%\\D3DSCache",                               "web": true },
+        { "key": "edgecache",  "group": "浏览器缓存",     "name": "Edge 网页缓存",         "path": "%LOCALAPPDATA%\\Microsoft\\Edge\\User Data\\Default\\Cache", "web": true },
+        { "key": "edgecode",   "group": "浏览器缓存",     "name": "Edge 代码缓存",         "path": "%LOCALAPPDATA%\\Microsoft\\Edge\\User Data\\Default\\Code Cache", "web": true },
+        { "key": "chromecache", "group": "浏览器缓存",     "name": "Chrome 网页缓存",       "path": "%LOCALAPPDATA%\\Google\\Chrome\\User Data\\Default\\Cache", "web": true },
+        { "key": "chromecode", "group": "浏览器缓存",     "name": "Chrome 代码缓存",       "path": "%LOCALAPPDATA%\\Google\\Chrome\\User Data\\Default\\Code Cache", "web": true },
+        { "key": "officecache", "group": "办公缓存",      "name": "Office 预览缓存",       "path": "%LOCALAPPDATA%\\Microsoft\\Office\\16.0\\OfficeFileCache", "web": true },
+        { "key": "npmcache",   "group": "开发缓存",      "name": "npm 包缓存",           "path": "%LOCALAPPDATA%\\npm-cache",                               "web": true },
+        { "key": "uvcache",    "group": "开发缓存",      "name": "uv 包缓存",            "path": "%LOCALAPPDATA%\\uv\\cache",                               "web": true },
+        { "key": "buncache",   "group": "开发缓存",      "name": "Bun 包缓存",           "path": "%USERPROFILE%\\.bun\\install\\cache",                     "web": true },
+        { "key": "pipcache",   "group": "开发缓存",      "name": "pip 下载缓存",          "path": "%LOCALAPPDATA%\\pip\\Cache",                              "web": true },
+        { "key": "nodegyp",    "group": "开发缓存",      "name": "node-gyp 头文件缓存",    "path": "%LOCALAPPDATA%\\node-gyp",                                "web": true },
+        { "key": "gobuild",    "group": "开发缓存",      "name": "Go 编译缓存",           "path": "%LOCALAPPDATA%\\go-build",                                "web": true },
+        { "key": "cargocache", "group": "开发缓存",      "name": "Cargo 依赖缓存",        "path": "%USERPROFILE%\\.cargo\\registry\\cache",                  "web": true },
+        { "key": "wupgrdold",  "group": "升级残留",      "name": "旧版 Windows 升级残留",   "path": "C:\\$WINDOWS.~BT.old_*",                                  "web": true }
     ]
 }

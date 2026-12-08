@@ -6,9 +6,11 @@
     -Action clean: 清理指定索引（或 all）的项，返回结果
 #>
 param(
-    [ValidateSet("scan", "clean")]$Action = "scan",
+    [ValidateSet("scan", "clean", "deepclean", "estimate")]$Action = "scan",
     [string]$Items = "all",  # 逗号分隔的 key（temp/usertemp/…）或序号，或 "all"
-    [int]$OlderThanDays = 0  # >0 时只清理指定天数之前的旧文件
+    [int]$OlderThanDays = 0,  # >0 时只清理指定天数之前的旧文件
+    [switch]$ResetBase,       # 深度清理时连回滚副本一起删（旧更新将无法卸载）
+    [switch]$WhatIf
 )
 
 # 统一 stdout 为 UTF-8（让 Python subprocess.run 按 utf-8 解码时不乱码；与 OptimizeGUI 同款）
@@ -99,6 +101,27 @@ try {
             failed = $failedTotal
             olderThanDays = $OlderThanDays
             details = $details
+        })
+    }
+    elseif ($Action -eq "estimate") {
+        # 组件存储可回收空间预估（需要管理员）
+        $e = Get-ComponentStoreCleanupEstimate
+        Out-Json ([PSCustomObject]@{
+            ok = $e.ok
+            reclaimableMB = $e.reclaimableMB
+            recommended = $e.recommended
+            error = $e.error
+        })
+    }
+    elseif ($Action -eq "deepclean") {
+        # 深度清理：Windows 组件存储（WinSxS）+ 旧版驱动包，走 DISM 官方流程
+        $r = Invoke-ComponentStoreCleanup -ResetBase:$ResetBase -WhatIf:$WhatIf
+        Out-Json ([PSCustomObject]@{
+            ok = $r.ok
+            message = $r.message
+            exitCode = $r.exitCode
+            freedMB = $r.freedMB
+            error = $r.error
         })
     }
 } catch {

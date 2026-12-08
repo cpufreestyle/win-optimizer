@@ -1016,10 +1016,37 @@ function Get-CleanTargets {
     $list = @()
     foreach ($it in $items) {
         if ($Web -and $it.web -ne $true) { continue }
+        # group 用于 GUI/CLI 分组显示；老配置没有该字段时留空，不影响既有行为
+        $grp = ''
+        if ($it.PSObject.Properties.Name -contains 'group' -and $it.group) { $grp = [string]$it.group }
+        $expanded = [Environment]::ExpandEnvironmentVariables($it.path)
+        # 路径里带通配符（如 C:\$WINDOWS.~BT.old_* 升级残留）时展开成实际存在的目录列表
+        if ($expanded.Contains('*') -or $expanded.Contains('?')) {
+            $matched = @()
+            try {
+                $parent = [System.IO.Path]::GetDirectoryName($expanded)
+                $leaf = [System.IO.Path]::GetFileName($expanded)
+                if ($parent -and (Test-Path -LiteralPath $parent)) {
+                    $matched = @(Get-ChildItem -LiteralPath $parent -Directory -Force -Filter $leaf -ErrorAction SilentlyContinue |
+                                 ForEach-Object { $_.FullName })
+                }
+            } catch { $matched = @() }
+            if ($matched.Count -eq 0) { continue }
+            foreach ($m in $matched) {
+                $list += [PSCustomObject]@{
+                    key   = $it.key
+                    group = $grp
+                    name  = $it.name
+                    path  = $m
+                }
+            }
+            continue
+        }
         $list += [PSCustomObject]@{
-            key  = $it.key
-            name = $it.name
-            path = [Environment]::ExpandEnvironmentVariables($it.path)
+            key   = $it.key
+            group = $grp
+            name  = $it.name
+            path  = $expanded
         }
     }
     return $list
@@ -2158,6 +2185,229 @@ function Invoke-WinSxSCleanup {
     return 'WinSxS 组件清理完成'
 }
 
+# ============================================================
+#  C 盘深度清理：Windows 组件存储（WinSxS）+ 旧版驱动包
+#
+#  背景：老电脑的 C:\Windows\WinSxS 常常有十几 GB（同一组件的多份副本），
+#  C:\Windows\System32\DriverStore 也有数 GB 的历史驱动包。
+#  这些目录**绝对不能手工删**（会破坏 WinSxS 校验与驱动卸载），
+#  唯一安全的做法是让 DISM 走官方清理流程：
+#      dism /Online /Cleanup-Image /StartComponentCleanup            安全：只清理被取代的组件
+#      dism /Online /Cleanup-Image /StartComponentCleanup /ResetBase 更彻底：连回滚副本一起删
+#  /ResetBase 的代价：被取代的更新将**无法卸载回滚**，所以单独一个开关并默认关闭。
+#
+#  返回：@{ ok; message; exitCode; freedMB; output; error }
+# ============================================================
+
+# 取指定盘符的剩余空间（字节）。用于给出「清理前后腾出多少空间」的直观数字。
+function Get-DriveFreeSpace {
+    param([string]$DriveLetter = 'C:')
+    $dl = $DriveLetter
+    $dl = $dl.TrimEnd('\')
+    if (-not $dl.EndsWith(':')) { $dl = $dl + ':' }
+    try {
+        $d = Get-CimInstance Win32_LogicalDisk -Filter ("DeviceID='" + $dl + "'") -ErrorAction Stop
+        if ($d -and $null -ne $d.FreeSpace) { return [double]$d.FreeSpace }
+    } catch { }
+    # 兜底：WMI 抽风时 CIM 会返回 0（老机器上还会刷「CIM down」警告），
+    # 这会让「磁盘已满」的判断完全失效，所以用 Get-PSDrive 再测一次。
+    try {
+        $name = $dl.TrimEnd(':')
+        $psd = Get-PSDrive -Name $name -PSProvider FileSystem -ErrorAction SilentlyContinue
+        if ($psd -and $null -ne $psd.Free) { return [double]$psd.Free }
+    } catch { }
+    return [double]0
+}
+
+# DISM 需要一块临时工作空间（ScratchDir）。C 盘快满时会直接报
+# 「错误 112 磁盘空间不足」——正是最需要清理的那种机器。
+# 所以：C 盘空间不足时，自动挑一块其它本地盘的临时目录给 DISM 用。
+function Get-ComponentStoreScratchDir {
+    param([string]$Preferred = '')
+    if ($Preferred) {
+        try {
+            if (-not (Test-Path -LiteralPath $Preferred)) { New-Item -ItemType Directory -Path $Preferred -Force | Out-Null }
+            return $Preferred
+        } catch { return '' }
+    }
+    $cFreeGB = (Get-DriveFreeSpace -DriveLetter 'C:') / 1GB
+    if ($cFreeGB -ge 2) { return '' }   # C 盘还够用，交给 DISM 默认位置
+    # 挑空间最多的本地盘（网络映射盘 DisplayRoot 非空，DISM 不能用作 ScratchDir）
+    $bestRoot = ''
+    $bestFree = 0.0
+    foreach ($d in (Get-PSDrive -PSProvider FileSystem -ErrorAction SilentlyContinue)) {
+        if (-not $d.Root -or $d.Root -notmatch '^[A-Za-z]:\\$') { continue }
+        if ($d.Root -match '^[Cc]:\\$') { continue }
+        if ($d.DisplayRoot) { continue }
+        $free = 0.0
+        try { $free = Get-DriveFreeSpace -DriveLetter $d.Root } catch { continue }
+        if ($free -le $bestFree) { continue }
+        $bestRoot = $d.Root
+        $bestFree = $free
+    }
+    if (-not $bestRoot -or $bestFree -lt 1GB) { return '' }
+    $dir = Join-Path $bestRoot 'Temp\PCOptDismScratch'
+    try {
+        if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+        Write-OptLog ("[清理] C 盘空间紧张，DISM 临时目录改用 {0}" -f $dir) 'INFO'
+        return $dir
+    } catch { return '' }
+}
+
+# ============================================================
+#  磁盘空间占用报告：列出某个根目录下各一级子目录的体积（TOP N）
+#
+#  「C 盘满了」光看清理清单是不够的，得先知道空间被谁吃了。
+#  用 Measure-FolderContent 流式统计，避免把整棵树读进内存；
+#  无权限的子目录只会被跳过，不影响其它项。
+#  返回：@{ ok; root; totalGB; items = @( @{ name; path; sizeGB; files } ) }
+# ============================================================
+function Get-DiskSpaceReport {
+    param(
+        [string]$Root = $env:USERPROFILE,
+        [int]$Top = 10
+    )
+    $result = [PSCustomObject]@{
+        ok = $true; root = $Root; totalGB = 0; items = @(); error = $null
+    }
+    if ([string]::IsNullOrWhiteSpace($Root)) { $Root = $env:USERPROFILE }
+    if (-not (Test-Path -LiteralPath $Root)) {
+        $result.ok = $false
+        $result.error = "目录不存在：$Root"
+        return $result
+    }
+    $items = New-Object System.Collections.Generic.List[object]
+    $total = [double]0
+    foreach ($d in (Get-ChildItem -LiteralPath $Root -Force -Directory -ErrorAction SilentlyContinue)) {
+        $m = Measure-FolderContent -Path $d.FullName
+        $total += [double]$m.bytes
+        $items.Add([PSCustomObject]@{
+            name   = $d.Name
+            path   = $d.FullName
+            sizeGB = [math]::Round($m.bytes / 1GB, 2)
+            sizeMB = [math]::Round($m.bytes / 1MB, 1)
+            files  = [int]$m.files
+        }) | Out-Null
+    }
+    $sorted = @($items | Sort-Object -Property sizeGB -Descending)
+    if ($Top -gt 0 -and $sorted.Count -gt $Top) { $sorted = @($sorted[0..($Top - 1)]) }
+    $result.items = $sorted
+    $result.totalGB = [math]::Round($total / 1GB, 2)
+    return $result
+}
+
+# 组件存储清理预估：读 DISM 的分析报告，返回可回收体积（MB）。
+# 需要管理员权限；非管理员时 ok=$false 并给出明确原因（而不是抛异常）。
+function Get-ComponentStoreCleanupEstimate {
+    param([switch]$WhatIf)
+    $result = [PSCustomObject]@{
+        ok = $true; reclaimableMB = 0; recommended = $false
+        output = ''; error = $null
+    }
+    if ($WhatIf) {
+        $result.output = '组件存储清理预估（预演）'
+        return $result
+    }
+    if (-not (Test-IsAdmin)) {
+        $result.ok = $false
+        $result.error = '需要管理员权限才能分析组件存储（请以管理员身份运行本工具）'
+        return $result
+    }
+    # 注意：/AnalyzeComponentStore 不接受 /NoProgress（会报「错误 87 未在此上下文中识别出 noprogress 选项」），
+    # 该开关只有 /StartComponentCleanup 支持。
+    $out = & dism.exe /Online /Cleanup-Image /AnalyzeComponentStore 2>&1 | Out-String
+    $result.output = $out
+    if ($LASTEXITCODE -ne 0) {
+        $result.ok = $false
+        $result.error = "DISM 分析失败（退出码 $LASTEXITCODE）"
+        return $result
+    }
+    # DISM 报告文案随语言不同，不猜整句，只取「体积数值」：
+    #   中文 "备份和已禁用的功能 : 7.98 GB"（可被 StartComponentCleanup 回收的部分）
+    #   英文 "Backup and Disabled Features : 7.98 GB"
+    # 兜底再找 "可回收 / reclaimable" 后面的数值。
+    $m = [regex]::Match($out, '(?i)(备份和已禁用的功能|Backup\s+and\s+Disabled\s+Features|可回收|reclaimable)[^\r\n]{0,80}?([\d\.]+)\s*(KB|MB|GB|TB)')
+    if ($m.Success) {
+        $num = 0.0
+        if ([double]::TryParse($m.Groups[2].Value, [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$num)) {
+            switch ($m.Groups[3].Value.ToUpper()) {
+                'KB' { $num = $num / 1024 }
+                'MB' { }
+                'GB' { $num = $num * 1024 }
+                'TB' { $num = $num * 1024 * 1024 }
+            }
+            $result.reclaimableMB = [math]::Round($num, 1)
+        }
+    }
+    $result.recommended = ($out -match '(?i)(recommended|推荐)') -and ($out -match '(?i)(yes|是)')
+    return $result
+}
+
+# 执行组件存储深度清理（DISM 官方流程）。
+#   -ResetBase : 连同回滚副本一起删除（释放更多，但被取代的更新无法卸载回滚）
+#   -TimeoutMinutes : DISM 最长等待时间，默认 90 分钟
+# 返回：@{ ok; message; exitCode; freedMB; output; error }
+function Invoke-ComponentStoreCleanup {
+    param(
+        [switch]$ResetBase,
+        [switch]$WhatIf,
+        [int]$TimeoutMinutes = 90,
+        [string]$ScratchDir = ''
+    )
+    $result = [PSCustomObject]@{
+        ok = $true; message = ''; exitCode = 0
+        freedMB = 0; output = ''; error = $null
+    }
+    if ($WhatIf) {
+        $result.message = if ($ResetBase) { '组件存储深度清理（预演，含删除回滚副本）' } else { '组件存储清理（预演）' }
+        return $result
+    }
+    if (-not (Test-IsAdmin)) {
+        $result.ok = $false
+        $result.error = '需要管理员权限才能清理组件存储（请以管理员身份运行本工具）'
+        return $result
+    }
+    $before = Get-DriveFreeSpace -DriveLetter 'C:'
+    # 注意：/NoProgress 在本机 Win11 上对 /StartComponentCleanup 与 /AnalyzeComponentStore
+    # 都会报「错误 87 未在此上下文中识别出 noprogress 选项」，因此一律不加。
+    $dismArgs = @('/Online', '/Cleanup-Image', '/StartComponentCleanup')
+    if ($ResetBase) { $dismArgs += '/ResetBase' }
+    # C 盘空间不足时 DISM 会报「错误 112 磁盘空间不足」，给它换一块临时盘
+    $scratch = Get-ComponentStoreScratchDir -Preferred $ScratchDir
+    if ($scratch) { $dismArgs += ('/ScratchDir:' + $scratch) }
+    $out = & dism.exe @dismArgs 2>&1 | Out-String
+    $code = $LASTEXITCODE
+    $result.output = $out
+    $result.exitCode = $code
+    if ($code -ne 0) {
+        $result.ok = $false
+        if ($code -eq 112) {
+            $result.error = '磁盘空间不足：DISM 需要临时工作空间。请先清理其它垃圾释放空间，或指定其它盘的临时目录（-ScratchDir）'
+        } else {
+            $result.error = "DISM 组件存储清理失败（退出码 $code）"
+        }
+        return $result
+    }
+    $after = Get-DriveFreeSpace -DriveLetter 'C:'
+    if ($before -gt 0 -and $after -gt 0) {
+        $result.freedMB = [math]::Round(($after - $before) / 1MB, 1)
+    }
+    $result.message = if ($ResetBase) { '组件存储深度清理完成（已删除回滚副本）' } else { '组件存储清理完成' }
+    Write-OptLog ("[清理] {0}，C 盘可用空间变化 {1} MB" -f $result.message, $result.freedMB) 'SUCCESS'
+    return $result
+}
+
+# 请求中止正在进行的组件存储清理（DISM 官方支持 /Cancel）。
+# GUI 的「取消」按钮在深度清理阶段调用它；DISM 会自己收尾，所以是「请求」而非强杀。
+function Stop-ComponentStoreCleanup {
+    try {
+        & dism.exe /Online /Cleanup-Image /StartComponentCleanup /Cancel 2>&1 | Out-Null
+        Write-OptLog '[清理] 已请求中止组件存储清理（DISM /Cancel）' 'WARN'
+    } catch {
+        Write-OptLog ("[清理] 中止组件存储清理失败：{0}" -f $_.Exception.Message) 'WARN'
+    }
+}
+
 # CompactOS 默认开关的单一来源：config/optimization.json 的 disk.compact_os_default。
 # 三端（CLI / GUI / WebUI）统一读这里，默认 false —— 压缩系统文件耗时长、
 # 且回滚要走 Compact.exe /CompactOS:never，静默默认开启属于行为过激（见 HANDOFF §7.1）。
@@ -2533,7 +2783,8 @@ function Get-SystemHealthReport {
             $aged = Remove-FolderContent -Path $t.path -OlderThanDays 7 -WhatIf
             $safeCleanable += [double]$aged.bytes
             if ($b -gt 0) {
-                $perTarget += [PSCustomObject]@{ name = $t.name; mb = [math]::Round($b / 1MB, 1); agedMb = [math]::Round([double]$aged.bytes / 1MB, 1); agedDays = 7 }
+                # 带 key / path：后续按 key 复用体积，改显示名也不会让历史报告失配
+                $perTarget += [PSCustomObject]@{ key = $t.key; name = $t.name; path = $t.path; mb = [math]::Round($b / 1MB, 1); agedMb = [math]::Round([double]$aged.bytes / 1MB, 1); agedDays = 7 }
                 $cleanable += $b
             }
         }
@@ -5088,7 +5339,16 @@ function Get-SmartRecommendations {
             if ($canReuse) {
                 $reused = $true
                 foreach ($t in @(Get-CleanTargets)) {
-                    $hit = @($mc | Where-Object { $_.name -eq $t.name })[0]
+                    # 优先按 key 匹配（key 是稳定标识，改显示名不会失配）；
+                    # 老报告没有 key 时退回按名称匹配。
+                    $hit = @($mc | Where-Object {
+                        ($_.PSObject.Properties.Name -contains 'key' -and $_.key -eq $t.key) -or
+                        ($_.PSObject.Properties.Name -notcontains 'key' -and $_.name -eq $t.name)
+                    })[0]
+                    if ($null -eq $hit) {
+                        # 报告里有 key 但对不上（例如目标改名/删除）：再按名称兜一次
+                        $hit = @($mc | Where-Object { $_.name -eq $t.name })[0]
+                    }
                     if ($hit -and $agedMode) {
                         if ([double]$hit.agedMb -gt 0) {
                             $measured += [PSCustomObject]@{ key = $t.key; name = "$($t.name)（仅旧文件）"; path = "$($t.path) (>$($CleanOlderThanDays)天)"; mb = [double]$hit.agedMb }
