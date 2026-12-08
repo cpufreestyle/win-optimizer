@@ -154,6 +154,156 @@ Describe 'Optimize.Core clean targets (shared with WebUI)' {
             $x.path | Should -Not -BeNullOrEmpty
         }
     }
+
+    It 'clean targets expose a group for the GUI filter' {
+        $all = @(Get-CleanTargets -All)
+        $all.Count | Should -BeGreaterOrEqual 15
+        $withGroup = @($all | Where-Object { $_.group })
+        $withGroup.Count | Should -BeGreaterOrEqual 5
+        # 浏览器缓存必须单独成组，用户才认得出这些条目动的是浏览器
+        $browser = @($all | Where-Object { $_.key -eq 'chromecache' })
+        $browser.Count | Should -Be 1
+        $browser[0].group | Should -Be '浏览器缓存'
+    }
+
+    It 'clean targets never point at WinSxS or DriverStore (must never be hand-deleted)' {
+        foreach ($x in (Get-CleanTargets -All)) {
+            $p = $x.path.ToLower()
+            $p | Should -Not -Match 'winsxs'
+            $p | Should -Not -Match 'driverstore'
+            $p | Should -Not -Match 'installer\\\$patchcache'
+        }
+    }
+
+    It 'clean targets include the extra log / dump / cache directories' {
+        $keys = @(Get-CleanTargets -All | ForEach-Object { $_.key })
+        foreach ($k in 'dism', 'panther', 'mosetup', 'wulog', 'minidump', 'crashdump',
+                       'webcache', 'inetcache', 'd3dscache', 'edgecache', 'chromecache', 'officecache') {
+            $keys | Should -Contain $k
+        }
+    }
+
+    It 'clean targets include the developer tool caches' {
+        $keys = @(Get-CleanTargets -All | ForEach-Object { $_.key })
+        foreach ($k in 'npmcache', 'uvcache', 'buncache', 'pipcache', 'nodegyp', 'gobuild', 'cargocache') {
+            $keys | Should -Contain $k
+        }
+    }
+
+    It 'expands wildcard target paths into the real directories' {
+        # C:\$WINDOWS.~BT.old_* 这类升级残留路径带通配符，
+        # 必须展开成实际存在的目录，否则清理时会被当成「路径不存在」直接跳过。
+        $all = @(Get-CleanTargets -All)
+        $wild = @($all | Where-Object { $_.key -eq 'wupgrdold' })
+        foreach ($w in $wild) {
+            $w.path | Should -Not -Match '\*'
+            $w.path | Should -Not -Match '\?'
+            Test-Path -LiteralPath $w.path | Should -BeTrue
+        }
+    }
+
+    It 'never returns a target whose path is empty' {
+        foreach ($x in (Get-CleanTargets -All)) {
+            $x.path | Should -Not -BeNullOrEmpty
+        }
+    }
+}
+
+Describe 'Optimize.Core component store deep cleanup (C drive)' {
+    BeforeAll {
+        . (Join-Path $PWD.Path 'lib\Optimize.Core.ps1')
+    }
+
+    It 'Invoke-ComponentStoreCleanup -WhatIf never touches DISM' {
+        $r = Invoke-ComponentStoreCleanup -WhatIf
+        $r.ok | Should -BeTrue
+        $r.message | Should -Match '预演'
+        $r.freedMB | Should -Be 0
+    }
+
+    It 'Invoke-ComponentStoreCleanup -WhatIf -ResetBase says it would drop the rollback copies' {
+        $r = Invoke-ComponentStoreCleanup -ResetBase -WhatIf
+        $r.message | Should -Match '回滚'
+    }
+
+    It 'Invoke-ComponentStoreCleanup refuses to run without administrator rights' {
+        Mock Test-IsAdmin { $false }
+        $r = Invoke-ComponentStoreCleanup
+        $r.ok | Should -BeFalse
+        $r.error | Should -Match '管理员'
+    }
+
+    It 'Get-ComponentStoreCleanupEstimate refuses to run without administrator rights' {
+        Mock Test-IsAdmin { $false }
+        $r = Get-ComponentStoreCleanupEstimate
+        $r.ok | Should -BeFalse
+        $r.error | Should -Match '管理员'
+    }
+
+    It 'Get-ComponentStoreCleanupEstimate -WhatIf stays read-only' {
+        $r = Get-ComponentStoreCleanupEstimate -WhatIf
+        $r.ok | Should -BeTrue
+        $r.reclaimableMB | Should -Be 0
+    }
+
+    It 'Get-DriveFreeSpace returns a numeric free-space value' {
+        $free = Get-DriveFreeSpace -DriveLetter 'C:'
+        $free | Should -BeOfType ([double])
+        $free | Should -BeGreaterThan 0
+    }
+
+    It 'Get-DiskSpaceReport ranks the biggest subdirectories first' {
+        $tmp = Join-Path $env:TEMP ('space_' + (New-Guid).ToString('N'))
+        $big = Join-Path $tmp 'big'
+        $small = Join-Path $tmp 'small'
+        New-Item -ItemType Directory -Path $big -Force | Out-Null
+        New-Item -ItemType Directory -Path $small -Force | Out-Null
+        Set-Content -Path (Join-Path $big 'x.bin') -Value ('X' * 1000000) -NoNewline
+        Set-Content -Path (Join-Path $small 'y.bin') -Value ('Y' * 10) -NoNewline
+        try {
+            $r = Get-DiskSpaceReport -Root $tmp -Top 5
+            $r.ok | Should -BeTrue
+            $r.totalGB | Should -BeGreaterOrEqual 0
+            @($r.items).Count | Should -BeGreaterOrEqual 2
+            $r.items[0].name | Should -Be 'big'
+            $r.items[0].sizeMB | Should -BeGreaterThan 0
+            $r.items[0].files | Should -Be 1
+        } finally { Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    It 'Get-DiskSpaceReport reports a clean error for a missing root' {
+        $r = Get-DiskSpaceReport -Root 'C:\__definitely_not_here__'
+        $r.ok | Should -BeFalse
+        $r.error | Should -Match '不存在'
+    }
+}
+
+Describe 'GUI clean page supports grouping and deep cleanup' {
+    BeforeAll {
+        $script:CleanPageText = [System.IO.File]::ReadAllText((Join-Path $PWD.Path 'gui\pages\Clean.ps1'))
+    }
+
+    It 'offers a group filter and select-all buttons' {
+        $script:CleanPageText | Should -Match 'CmbGroup'
+        $script:CleanPageText | Should -Match 'Update-CleanListItems'
+        $script:CleanPageText | Should -Match 'Set-CleanCheckedAll'
+    }
+
+    It 'offers the component store deep cleanup and its rollback-copy switch' {
+        $script:CleanPageText | Should -Match 'ChkComponentStore'
+        $script:CleanPageText | Should -Match 'ChkResetBase'
+        $script:CleanPageText | Should -Match 'Invoke-DeepComponentStoreClean'
+    }
+
+    It 'runs the deep cleanup off the UI thread and keeps the cancel path' {
+        $script:CleanPageText | Should -Match '\[powershell\]::Create\(\)'
+        $script:CleanPageText | Should -Match 'StartComponentCleanup /Cancel'
+    }
+
+    It 'offers a disk space TOP button' {
+        $script:CleanPageText | Should -Match 'BtnSpaceTop'
+        $script:CleanPageText | Should -Match 'Show-DiskSpaceTop'
+    }
 }
 
 Describe 'Optimize.Core folder sizing and logging' {
@@ -2937,9 +3087,9 @@ Describe 'Optimize.Core smart recommendations (P2, shared by CLI/GUI/WebUI)' {
             issues  = @([PSCustomObject]@{ id='disk.cleanable'; severity='Medium' })
             metrics = [PSCustomObject]@{
                 cleanTargets = @(
-                    [PSCustomObject]@{ name='用户临时文件';            mb = 100.0 }
-                    [PSCustomObject]@{ name='Windows Update 下载缓存'; mb = 900.5 }
-                    [PSCustomObject]@{ name='缩略图缓存';              mb = 5.0 }
+                    [PSCustomObject]@{ key='usertemp'; name='用户临时文件';            mb = 100.0 }
+                    [PSCustomObject]@{ key='wsus';     name='Windows Update 下载缓存'; mb = 900.5 }
+                    [PSCustomObject]@{ key='thumb';    name='缩略图与图标缓存';         mb = 5.0 }
                 )
             }
         }

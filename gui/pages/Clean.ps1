@@ -12,14 +12,18 @@
     $page.Controls.Add($lblDesc)
 
     # 扫描结果
-    $lblScan = New-Label "可清理项目:" 20 126 760 24 $Fonts.Sub $Theme.Accent
-    $lblScan.Anchor = [System.Windows.Forms.AnchorStyles]::Top -bor [System.Windows.Forms.AnchorStyles]::Left -bor [System.Windows.Forms.AnchorStyles]::Right
+    $lblScan = New-Label "可清理项目:" 20 126 120 24 $Fonts.Sub $Theme.Accent
+    $lblScan.Anchor = [System.Windows.Forms.AnchorStyles]::Top -bor [System.Windows.Forms.AnchorStyles]::Left
     $page.Controls.Add($lblScan)
 
     # 用 script 作用域保存变量供事件处理器使用
     # 清理清单与 CLI/WebUI 走同一份数据源（config/optimization.json + lib/Optimize.Core.ps1 回退），
     # 配置增删目标时三端自动生效，不再各自维护硬编码清单。
-    $script:CleanItems = @(Get-CleanTargets -All)
+    $script:CleanAllItems = @(Get-CleanTargets -All)
+    $script:CleanItems = @($script:CleanAllItems)
+    # 勾选状态按 key 记忆：切换分组筛选后重建列表也不丢勾选
+    $script:CleanChecked = @{}
+    foreach ($it in $script:CleanAllItems) { $script:CleanChecked[$it.key] = $true }
 
     $script:CleanListBox = New-Object System.Windows.Forms.CheckedListBox
     $script:CleanListBox.Location = New-Object System.Drawing.Point(20, 156)
@@ -36,11 +40,40 @@
     $script:CleanListBox.BorderStyle = [System.Windows.Forms.BorderStyle]::FixedSingle
     $script:CleanListBox.CheckOnClick = $true
     $script:CleanListBox.IntegralHeight = $false
-    # 先用占位文本建列表（体积统计要遍历目录，放到界面显示后再算，避免拖慢启动）
-    foreach ($item in $script:CleanItems) {
-        $script:CleanListBox.Items.Add("$($item.Name) — 计算中…", $true) | Out-Null
-    }
     $page.Controls.Add($script:CleanListBox)
+
+    # 分组筛选：清理目标已扩展到 20+ 项，按类别过滤比在长列表里滚动更好用
+    $groups = @('全部')
+    foreach ($g in ($script:CleanAllItems | ForEach-Object { $_.group } | Where-Object { $_ } | Select-Object -Unique)) {
+        $groups += $g
+    }
+    $script:CmbGroup = New-Object System.Windows.Forms.ComboBox
+    $script:CmbGroup.Location = New-Object System.Drawing.Point(140, 122)
+    $script:CmbGroup.Size = New-Object System.Drawing.Size(150, 26)
+    $script:CmbGroup.DropDownStyle = [System.Windows.Forms.ComboBoxStyle]::DropDownList
+    $script:CmbGroup.Font = $Fonts.Body
+    $script:CmbGroup.ForeColor = $Theme.TextMain
+    $script:CmbGroup.BackColor = $Theme.BgInput
+    foreach ($g in $groups) { $script:CmbGroup.Items.Add($g) | Out-Null }
+    $script:CmbGroup.SelectedIndex = 0
+    $script:CmbGroup.Add_SelectedIndexChanged({ Update-CleanListItems -Group $script:CmbGroup.SelectedItem })
+    $page.Controls.Add($script:CmbGroup)
+
+    # 全选 / 全不选
+    $script:BtnCheckAll = New-Button "全选" 300 122 70 26 $Theme.Accent 9
+    $script:BtnCheckAll.Add_Click({ Set-CleanCheckedAll -Value $true })
+    $page.Controls.Add($script:BtnCheckAll)
+    $script:BtnCheckNone = New-Button "全不选" 380 122 80 26 $Theme.Accent 9
+    $script:BtnCheckNone.Add_Click({ Set-CleanCheckedAll -Value $false })
+    $page.Controls.Add($script:BtnCheckNone)
+
+    # 空间占用 TOP：先知道空间被谁吃了，才知道该清什么
+    $script:BtnSpaceTop = New-Button "空间占用 TOP" 470 122 130 26 $Theme.Accent 9
+    $script:BtnSpaceTop.Add_Click({ Show-DiskSpaceTop })
+    $page.Controls.Add($script:BtnSpaceTop)
+
+    # 先用占位文本建列表（体积统计要遍历目录，放到界面显示后再算，避免拖慢启动）
+    Update-CleanListItems -Group '全部'
 
     # 额外选项
     # 这里只写 96 DPI 设计值，实际像素由 OptimizeGUI.ps1 的 Invoke-UiScalePass 统一放大，
@@ -51,7 +84,8 @@
     $listBottom = $script:CleanListBox.Bottom
     $chkTop = $listBottom + 14
     $agedTop = $chkTop + $chkH + 8
-    $btnTop = $agedTop + $chkH + 16
+    $deepTop = $agedTop + $chkH + 8
+    $btnTop = $deepTop + $chkH + 16
     $lblTop = $btnTop + $btnH + 12
 
     $script:ChkRecycle = New-Object System.Windows.Forms.CheckBox
@@ -108,6 +142,33 @@
     $script:ChkAutoClose.BackColor = $Theme.BgDark
     $page.Controls.Add($script:ChkAutoClose)
 
+    # 深度清理：Windows 组件存储（WinSxS）+ 旧版驱动包
+    # 老机器的 WinSxS 常有十几 GB，但**绝不能手工删目录**，只能走 DISM 官方流程。
+    $script:ChkComponentStore = New-Object System.Windows.Forms.CheckBox
+    $script:ChkComponentStore.Location = New-Object System.Drawing.Point(20, $deepTop)
+    $script:ChkComponentStore.Size = New-Object System.Drawing.Size(420, $chkH)
+    $script:ChkComponentStore.Text = "深度清理：Windows 组件存储与旧版驱动（DISM，可能几分钟）"
+    $script:ChkComponentStore.Checked = $false
+    $script:ChkComponentStore.Font = $Fonts.Body
+    $script:ChkComponentStore.ForeColor = $Theme.TextMain
+    $script:ChkComponentStore.BackColor = $Theme.BgDark
+    $page.Controls.Add($script:ChkComponentStore)
+
+    $script:ChkResetBase = New-Object System.Windows.Forms.CheckBox
+    $script:ChkResetBase.Location = New-Object System.Drawing.Point(440, $deepTop)
+    $script:ChkResetBase.Size = New-Object System.Drawing.Size(340, $chkH)
+    $script:ChkResetBase.Text = "同时删除更新回滚副本（释放更多，旧更新不可卸载）"
+    $script:ChkResetBase.Checked = $false
+    $script:ChkResetBase.Enabled = $false
+    $script:ChkResetBase.Font = $Fonts.Body
+    $script:ChkResetBase.ForeColor = $Theme.TextMain
+    $script:ChkResetBase.BackColor = $Theme.BgDark
+    $script:ChkComponentStore.Add_CheckedChanged({
+        $script:ChkResetBase.Enabled = $script:ChkComponentStore.Checked
+        if (-not $script:ChkComponentStore.Checked) { $script:ChkResetBase.Checked = $false }
+    })
+    $page.Controls.Add($script:ChkResetBase)
+
     # 执行按钮
     $script:BtnClean = New-Button "开始清理" 20 $btnTop 200 $btnH $Theme.Success 11
     # 取消按钮：仅在清理进行中可用，解决大目录清理时界面长时间无响应且无法中断的问题
@@ -148,7 +209,13 @@
         # 先统计本次勾选的项目，用于整体进度 [n/m]
         $checkedIdx = @()
         for ($k = 0; $k -lt $script:CleanItems.Count; $k++) {
-            if ($script:CleanListBox.GetItemChecked($k)) { $checkedIdx += $k }
+            if ($script:CleanListBox.GetItemChecked($k)) {
+                $checkedIdx += $k
+                # 记住勾选状态：切换分组筛选后重建列表不丢
+                $script:CleanChecked[$script:CleanItems[$k].key] = $true
+            } else {
+                $script:CleanChecked[$script:CleanItems[$k].key] = $false
+            }
         }
         $totalItems = $checkedIdx.Count
         $doneItems = 0
@@ -274,6 +341,25 @@
             }
         }
 
+        # 深度清理：Windows 组件存储（WinSxS）+ 旧版驱动包
+        # 必须在后台 Runspace 跑：DISM 可能要十几分钟，放 UI 线程会把窗口卡死。
+        $deepNote = ''
+        if ($script:ChkComponentStore -and $script:ChkComponentStore.Checked) {
+            $deepResult = Invoke-DeepComponentStoreClean -ResetBase:([bool]($script:ChkResetBase -and $script:ChkResetBase.Checked))
+            if ($deepResult -and $deepResult.ok) {
+                $freedNote = ''
+                if ($deepResult.freedMB -gt 0) {
+                    $freedNote = "，C 盘可用空间增加 $([math]::Round($deepResult.freedMB/1024, 2)) GB"
+                }
+                $deepNote = "`n深度清理：$($deepResult.message)$freedNote"
+                $totalFreed += [double]($deepResult.freedMB * 1MB)
+                Write-Log "[清理] 深度清理完成：$($deepResult.message)$freedNote" "SUCCESS"
+            } elseif ($deepResult) {
+                $deepNote = "`n深度清理失败：$($deepResult.error)"
+                Write-Log "[清理] 深度清理失败：$($deepResult.error)" "ERROR"
+            }
+        }
+
         $totalMB = [math]::Round($totalFreed / 1MB, 2)
         $totalGB = [math]::Round($totalFreed / 1GB, 2)
         $msg = if ($totalGB -ge 1) { "共释放 ${totalGB} GB 空间" } else { "共释放 ${totalMB} MB 空间" }
@@ -285,7 +371,7 @@
         $this.Enabled = $true
         $this.Text = "开始清理"
 
-        [System.Windows.Forms.MessageBox]::Show("清理完成！`n$msg`n删除 $filesDeleted 个文件$failedNote$refusedNote", "完成", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Information)
+        [System.Windows.Forms.MessageBox]::Show("清理完成！`n$msg`n删除 $filesDeleted 个文件$failedNote$deepNote$refusedNote", "完成", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Information)
         } catch {
             Write-Log "清理出错: $($_.Exception.Message)" "ERROR"
             $script:BtnCancelClean.Enabled = $false
@@ -329,13 +415,52 @@ function Stop-CleanSizeScan {
     }
 }
 
+# 按分组重建清理列表（保留勾选状态），随后触发体积统计
+function Get-CleanItemLabel {
+    param($Item)
+    if ($null -eq $Item) { return '' }
+    if ($Item.group) { return "[$($Item.group)] $($Item.Name)" }
+    return $Item.Name
+}
+
+function Update-CleanListItems {
+    param([string]$Group = '全部')
+    if ($null -eq $script:CleanAllItems -or $null -eq $script:CleanListBox) { return }
+    if (-not $Group -or $Group -eq '全部') {
+        $script:CleanItems = @($script:CleanAllItems)
+    } else {
+        $script:CleanItems = @($script:CleanAllItems | Where-Object { $_.group -eq $Group })
+    }
+    $script:CleanListBox.Items.Clear()
+    foreach ($item in $script:CleanItems) {
+        $text = Get-CleanItemLabel -Item $item
+        $checked = $true
+        if ($script:CleanChecked.ContainsKey($item.key)) { $checked = [bool]$script:CleanChecked[$item.key] }
+        $script:CleanListBox.Items.Add("$text — 计算中…", $checked) | Out-Null
+    }
+    Update-CleanSizes
+}
+
+# 全选 / 全不选（只作用于当前视图）
+function Set-CleanCheckedAll {
+    param([bool]$Value)
+    if ($null -eq $script:CleanItems -or $null -eq $script:CleanListBox) { return }
+    for ($i = 0; $i -lt $script:CleanItems.Count; $i++) {
+        if ($i -ge $script:CleanListBox.Items.Count) { break }
+        $script:CleanChecked[$script:CleanItems[$i].key] = $Value
+        $script:CleanListBox.SetItemChecked($i, $Value)
+    }
+}
+
 # 刷新清理列表里的目录体积（保留勾选状态）。体积在后台算，界面只负责显示「计算中…」。
 function Update-CleanSizes {
     if ($null -eq $script:CleanListBox -or $null -eq $script:CleanItems) { return }
     $ageDays = if ($script:ChkAgedOnly -and $script:ChkAgedOnly.Checked) { 7 } else { 0 }
+    $groupKey = '全部'
+    if ($null -ne $script:CmbGroup -and $script:CmbGroup.SelectedItem) { $groupKey = [string]$script:CmbGroup.SelectedItem }
     # 10 分钟内同一口径的统计结果直接复用：切换「只清理旧文件」时不必反复扫盘
     $cache = $script:CleanSizeCache
-    if ($null -ne $cache -and $cache.aged -eq $ageDays -and
+    if ($null -ne $cache -and $cache.aged -eq $ageDays -and $cache.group -eq $groupKey -and
         $null -ne $cache.at -and ((Get-Date) - $cache.at).TotalMinutes -lt 10) {
         Apply-CleanSizeResults -Results $cache.items
         return
@@ -343,7 +468,7 @@ function Update-CleanSizes {
     Stop-CleanSizeScan
     for ($i = 0; $i -lt $script:CleanItems.Count; $i++) {
         if ($i -lt $script:CleanListBox.Items.Count) {
-            $script:CleanListBox.Items[$i] = "$($script:CleanItems[$i].Name) — 计算中…"
+            $script:CleanListBox.Items[$i] = "$(Get-CleanItemLabel -Item $script:CleanItems[$i]) — 计算中…"
         }
     }
     if ($null -ne $script:LblCleanProgress) { $script:LblCleanProgress.Text = '正在后台统计各目录体积…' }
@@ -431,7 +556,7 @@ for ($i = 0; $i -lt $Paths.Count; $i++) {
         try { $loader.PowerShell.Dispose() } catch { }
         $script:CleanSizeLoader = $null
         if ($script:CleanSizeRows.Count -gt 0) {
-            $script:CleanSizeCache = @{ aged = $ageDays; items = @($script:CleanSizeRows); at = (Get-Date) }
+            $script:CleanSizeCache = @{ aged = $ageDays; group = $groupKey; items = @($script:CleanSizeRows); at = (Get-Date) }
         }
         if ($null -ne $script:LblCleanProgress) { $script:LblCleanProgress.Text = '就绪' }
     })
@@ -464,7 +589,7 @@ function Set-CleanSizeRow {
     if ($null -eq $script:CleanListBox -or $null -eq $script:CleanItems) { return }
     if ($Index -lt 0 -or $Index -ge $script:CleanListBox.Items.Count) { return }
     $wasChecked = [bool]$script:CleanListBox.GetItemChecked($Index)
-    $name = $script:CleanItems[$Index].Name
+    $name = Get-CleanItemLabel -Item $script:CleanItems[$Index]
     if ($null -eq $Result) {
         $text = "$name — 未知"
     } elseif ($Result.error) {
@@ -488,7 +613,7 @@ function Apply-CleanSizeResults {
     $arr = @($Results)
     for ($i = 0; $i -lt $script:CleanItems.Count; $i++) {
         if ($i -ge $script:CleanListBox.Items.Count) { break }
-        $name = $script:CleanItems[$i].Name
+        $name = Get-CleanItemLabel -Item $script:CleanItems[$i]
         if ($arr.Count -le $i -or $null -eq $arr[$i]) {
             $script:CleanListBox.Items[$i] = "$name — 未知"
             continue
@@ -504,4 +629,136 @@ function Apply-CleanSizeResults {
     for ($i = 0; $i -lt $script:CleanListBox.Items.Count; $i++) {
         if ($i -lt $checked.Count) { $script:CleanListBox.SetItemChecked($i, $checked[$i]) }
     }
+}
+
+# ============================================================
+#  深度清理（组件存储 / 旧版驱动）——后台 Runspace 执行
+#
+#  DISM /Online /Cleanup-Image /StartComponentCleanup 在老机器上可能跑十几分钟，
+#  必须放到后台 Runspace；主线程用 Invoke-UIRefresh（DoEvents）保持界面可响应，
+#  这样「取消」按钮能点（点了会发 DISM /Cancel 请求中止）。
+# ============================================================
+function Invoke-DeepComponentStoreClean {
+    param([switch]$ResetBase)
+    $libPath = Join-Path $script:ProjectRoot 'lib\Optimize.Core.ps1'
+    $deepScript = @'
+param($LibPath, $ResetBase)
+$ErrorActionPreference = 'Stop'
+if (Test-Path -LiteralPath $LibPath) { . $LibPath }
+if (Get-Command Invoke-ComponentStoreCleanup -ErrorAction SilentlyContinue) {
+    Invoke-ComponentStoreCleanup -ResetBase:$ResetBase
+} else {
+    [PSCustomObject]@{ ok = $false; message = ''; exitCode = 1; freedMB = 0; output = ''; error = '未找到共享核心库 lib\Optimize.Core.ps1' }
+}
+'@
+    $ps = $null
+    try {
+        $ps = [powershell]::Create()
+        $ps.AddScript($deepScript) | Out-Null
+        $ps.AddParameter('LibPath', $libPath) | Out-Null
+        $ps.AddParameter('ResetBase', [bool]$ResetBase) | Out-Null
+        $handle = $ps.BeginInvoke()
+    } catch {
+        try { if ($null -ne $ps) { $ps.Dispose() } } catch { }
+        return [PSCustomObject]@{ ok = $false; message = ''; exitCode = 1; freedMB = 0; output = ''; error = $_.Exception.Message }
+    }
+
+    $script:CleanCancel = $false
+    $cancelSent = $false
+    $result = $null
+    try {
+        while ($true) {
+            $state = $ps.InvocationStateInfo.State
+            if ($state -ne [System.Management.Automation.PSInvocationState]::Running -and
+                $state -ne [System.Management.Automation.PSInvocationState]::NotStarted) { break }
+            if ($script:CleanCancel -and -not $cancelSent) {
+                $cancelSent = $true
+                $script:LblCleanProgress.Text = '正在中止组件存储清理...'
+                try { & dism.exe /Online /Cleanup-Image /StartComponentCleanup /Cancel 2>&1 | Out-Null } catch { }
+            }
+            $script:LblCleanProgress.Text = '深度清理中（Windows 组件存储与旧版驱动，可能需要几分钟，可点「取消」中止）...'
+            Invoke-UIRefresh
+            Start-Sleep -Milliseconds 300
+        }
+        try {
+            $out = $ps.EndInvoke($handle)
+            if (@($out).Count -gt 0) { $result = $out[0] }
+        } catch { }
+    } finally {
+        try { $ps.Dispose() } catch { }
+    }
+    if ($null -eq $result) {
+        return [PSCustomObject]@{ ok = $false; message = ''; exitCode = 1; freedMB = 0; output = ''; error = '深度清理没有返回结果' }
+    }
+    return $result
+}
+
+# 扫描「我的目录」各一级子目录占用（后台 Runspace，耗时较长但界面不卡）
+function Show-DiskSpaceTop {
+    if ($null -ne $script:SpaceTopLoader) { return }
+    $libPath = Join-Path $script:ProjectRoot 'lib\Optimize.Core.ps1'
+    $scanScript = @'
+param($LibPath, $Root)
+$ErrorActionPreference = 'Stop'
+if (Test-Path -LiteralPath $LibPath) { . $LibPath }
+Get-DiskSpaceReport -Root $Root -Top 10
+'@
+    $ps = $null
+    try {
+        $ps = [powershell]::Create()
+        $ps.AddScript($scanScript) | Out-Null
+        $ps.AddParameter('LibPath', $libPath) | Out-Null
+        $ps.AddParameter('Root', $env:USERPROFILE) | Out-Null
+        $script:SpaceTopLoader = @{ PowerShell = $ps; Handle = $ps.BeginInvoke() }
+    } catch {
+        try { if ($null -ne $ps) { $ps.Dispose() } } catch { }
+        $script:SpaceTopLoader = $null
+        [System.Windows.Forms.MessageBox]::Show("空间扫描失败：$($_.Exception.Message)", "错误", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Error) | Out-Null
+        return
+    }
+    $script:SpaceTopTimer = New-Object System.Windows.Forms.Timer
+    $script:SpaceTopTimer.Interval = 400
+    $script:SpaceTopTimer.Add_Tick({
+        param($Sender, $e)
+        $loader = $script:SpaceTopLoader
+        if ($null -eq $loader) {
+            try { $Sender.Stop(); $Sender.Dispose() } catch { }
+            $script:SpaceTopTimer = $null
+            return
+        }
+        $state = $loader.PowerShell.InvocationStateInfo.State
+        if ($state -eq [System.Management.Automation.PSInvocationState]::Running -or
+            $state -eq [System.Management.Automation.PSInvocationState]::NotStarted) {
+            if ($null -ne $script:LblCleanProgress) {
+                $script:LblCleanProgress.Text = '正在统计空间占用（较慢，可稍候）...'
+            }
+            return
+        }
+        try { $Sender.Stop(); $Sender.Dispose() } catch { }
+        $script:SpaceTopTimer = $null
+        $rep = $null
+        try {
+            if ($state -eq [System.Management.Automation.PSInvocationState]::Completed) {
+                $out = $loader.PowerShell.EndInvoke($loader.Handle)
+                if (@($out).Count -gt 0) { $rep = $out[0] }
+            }
+        } catch { }
+        try { $loader.PowerShell.Dispose() } catch { }
+        $script:SpaceTopLoader = $null
+        if ($null -ne $script:LblCleanProgress) { $script:LblCleanProgress.Text = '就绪' }
+        if ($null -eq $rep -or -not $rep.ok) {
+            $err = if ($rep) { $rep.error } else { '没有返回结果' }
+            [System.Windows.Forms.MessageBox]::Show("空间扫描失败：$err", "错误", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Error) | Out-Null
+            return
+        }
+        $lines = New-Object System.Collections.Generic.List[string]
+        $lines.Add(("占用 TOP（{0}，合计 {1} GB）：" -f $rep.root, $rep.totalGB))
+        foreach ($it in @($rep.items)) {
+            $lines.Add(("  {0,-28} {1,8:N2} GB  ({2} 个文件)" -f $it.name, $it.sizeGB, $it.files))
+        }
+        $text = ($lines -join "`n")
+        Write-Log ("[清理] 空间占用 TOP：" + (($rep.items | ForEach-Object { "$($_.name)=$($_.sizeGB)GB" }) -join '、')) "INFO"
+        [System.Windows.Forms.MessageBox]::Show($text, "空间占用 TOP", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Information) | Out-Null
+    })
+    $script:SpaceTopTimer.Start()
 }

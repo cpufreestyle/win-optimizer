@@ -75,6 +75,22 @@ def _register_mcp_tools(server):
         return run_ps("02_clean.ps1", *args)
 
     @server.tool()
+    def clean_deep_estimate() -> dict:
+        """预估「Windows 组件存储 + 旧版驱动」深度清理能腾出多少空间（需要管理员）。"""
+        return run_ps("02_clean.ps1", "-Action", "estimate")
+
+    @server.tool()
+    def clean_deep(reset_base: bool = False, what_if: bool = False) -> dict:
+        """深度清理 C 盘：Windows 组件存储（WinSxS）与旧版驱动包，走 DISM 官方流程。
+        reset_base=True 会连回滚副本一起删，释放更多但已安装的旧更新将无法卸载。"""
+        args = ["-Action", "deepclean"]
+        if reset_base:
+            args.append("-ResetBase")
+        if what_if:
+            args.append("-WhatIf")
+        return run_ps("02_clean.ps1", *args)
+
+    @server.tool()
     def services_list() -> dict:
         """列出可优化的服务项。"""
         return run_ps("03_services.ps1", "-Action", "list")
@@ -554,6 +570,22 @@ def api_clean():
     older = int(data.get("older_than_days", 0) or 0)
     if older > 0:
         args += ["-OlderThanDays", str(older)]
+    return jsonify(run_ps("02_clean.ps1", *args))
+
+
+@app.route("/api/clean/deep/estimate")
+def api_clean_deep_estimate():
+    return jsonify(run_ps("02_clean.ps1", "-Action", "estimate"))
+
+
+@app.route("/api/clean/deep", methods=["POST"])
+def api_clean_deep():
+    data = request.get_json(silent=True) or {}
+    args = ["-Action", "deepclean"]
+    if data.get("reset_base"):
+        args.append("-ResetBase")
+    if data.get("what_if"):
+        args.append("-WhatIf")
     return jsonify(run_ps("02_clean.ps1", *args))
 
 

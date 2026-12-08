@@ -736,6 +736,56 @@ lib 侧 6 个（默认 simple / 磁盘往返 / 非法值抛错 / 损坏文件降
 **维护提醒**：判断「进程已关闭」必须以 `HasExited` 为准，不能以「调用了 Stop-Process」为准；
 清理类功能里任何 `WaitForExit(固定秒数)` 之前，先确认该进程确实有窗口可关。
 
+### 3.28 增强 C 盘清理能力：33 项清单 + 组件存储深度清理 + 空间占用 TOP（v3.11.18，2026-12-08）
+
+**背景**：用户反馈「增加 c 盘的清理能力」。实测本机 C 盘 **201 GB，剩余 0 字节**（全满），
+扫描一级目录发现真正的空间大头：
+
+| 目录 | 占用 |
+|------|------|
+| `C:\Users\michael` | **114.29 GB**（其中 `AppData` 68.26 GB） |
+| `C:\WINDOWS` | 32.07 GB（`WinSxS` 组件存储实测 12.54 GB） |
+| `C:\Program Files (x86)` | 19.50 GB |
+| `C:\Program Files` | 10.38 GB |
+| `C:\ProgramData` | 7.81 GB |
+| `C:\$WINDOWS.~BT.old_20261119` | 2.13 GB（旧升级残留） |
+
+**改动**：
+
+| 层 | 改动 |
+|----|------|
+| `config/optimization.json` | `clean_targets` 从 8 项扩到 **33 项**，每项带 `group` 字段；新增系统日志 / 崩溃转储 / 用户缓存 / 浏览器缓存 / 办公缓存 / 开发缓存 / 升级残留七组 |
+| `lib/Optimize.Core.ps1` | `Get-CleanTargets` 支持 `group` 字段与**通配符路径**（`C:\$WINDOWS.~BT.old_*` 展开成实际目录）；新增 `Get-DriveFreeSpace`（CIM + Get-PSDrive 双兜底）、`Get-ComponentStoreScratchDir`、`Get-ComponentStoreCleanupEstimate`、`Invoke-ComponentStoreCleanup`、`Stop-ComponentStoreCleanup`、`Get-DiskSpaceReport` |
+| `gui/pages/Clean.ps1` | 分组筛选下拉 + 全选/全不选 + 「空间占用 TOP」按钮 + 「深度清理」与「删除回滚副本」两个开关；深度清理与空间扫描都走后台 Runspace（界面不卡、可取消） |
+| `scripts/02-CleanTemp.ps1` | 清理末尾询问是否执行深度清理（含回滚副本二次确认） |
+| `webui/ps/02_clean.ps1` + `webui/app.py` | 新增 `-Action deepclean|estimate`，对应 `/api/clean/deep`、`/api/clean/deep/estimate` 与 MCP 工具 `clean_deep` / `clean_deep_estimate` |
+
+**关键坑（务必记住）**：
+
+1. **DISM 不接受 `/NoProgress`**：本机 Win11 上 `/StartComponentCleanup` 与 `/AnalyzeComponentStore`
+   加 `/NoProgress` 都会报「错误 87 未在此上下文中识别出 noprogress 选项」。
+2. **C 盘满时 DISM 报「错误 112 磁盘空间不足」**：DISM 需要临时工作空间。
+   现在 `Get-ComponentStoreScratchDir` 会在 C 盘剩余 < 2 GB 时，自动把 `/ScratchDir` 指向
+   **空间最多的本地盘**（`Get-PSDrive` 里 `DisplayRoot` 非空的是网络映射盘，必须排除）。
+3. **WMI 会抽风**：`Get-CimInstance Win32_LogicalDisk` 偶尔对所有盘返回 `FreeSpace = 0`
+   （测试日志里会刷「CIM down」）。`Get-DriveFreeSpace` 因此加了 `Get-PSDrive` 兜底，
+   否则「磁盘已满」的判断会完全失效、ScratchDir 也不会被触发。
+4. **WinSxS / DriverStore / `C:\Windows\Installer\$PatchCache$` 绝不能进清理清单**：
+   只能通过 DISM 官方流程回收；有专门用例断言这一点。
+
+**真机验证**：
+
+- 深度清理（管理员）`DISM /Online /Cleanup-Image /StartComponentCleanup` → **exitCode 0**，
+  耗时 3.1 秒；清理前后 C 盘可用空间变化 +8.8 MB（系统当天已清过，只剩 2 个可回收包）。
+- 组件存储预估：中文报告「备份和已禁用的功能 : 7.98 GB」被正确解析为 `reclaimableMB = 8171.5`，
+  `recommended = True`。
+- 模拟 C 盘剩余 0 时，自动 ScratchDir 选中本地 F 盘（18.38 GB），网络盘 Y:/Z: 被正确排除。
+- 清理页：33 项目标 / 10 个分组；体积统计 4.7 秒完成；切换分组不丢勾选；空间 TOP 扫描 160 秒。
+
+**新增用例**（+17）：清理目标数量与分组、通配符路径展开、绝不指向 WinSxS/DriverStore、
+开发缓存目标齐全、组件存储预估/执行的权限与预演分支、空间报告排序、GUI 契约（后台 Runspace /
+取消路径 / 分组筛选 / TOP 按钮）。
+
 ## 4. 三端文件地图（按域）
 
 > 命名约定：CLI = `NN-Name.ps1`，GUI 页面 = `gui/pages/Name.ps1`，WebUI = `NN_name.ps1`。
