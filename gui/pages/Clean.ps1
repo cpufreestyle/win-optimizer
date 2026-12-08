@@ -143,6 +143,7 @@
         $script:CleanFailedPaths = [System.Collections.Generic.List[string]]::new()
         $failedItemIdx = [System.Collections.Generic.List[int]]::new()
         $script:itemFirstFailed = @{}
+        $autoCloseRefused = @()
 
         # 先统计本次勾选的项目，用于整体进度 [n/m]
         $checkedIdx = @()
@@ -205,6 +206,7 @@
                 # WinForms 的 MessageBox 返回 DialogResult（MessageBoxResult 是 WPF 类型，WinForms 下不存在）
                 if ($yes -eq [System.Windows.Forms.DialogResult]::Yes) {
                     $kill = Close-CleanLockOwners -LockPaths $lockPaths -Confirm
+                    $autoCloseRefused = @($kill.refused)
                     if (@($kill.closed).Count -gt 0) {
                         Start-Sleep -Milliseconds 1500
                         $retrySet = @($failedItemIdx | Sort-Object -Unique)
@@ -227,15 +229,20 @@
                     } else {
                         $refuseText = @($kill.refused) -join '、'
                         Write-Log ("[清理] 占用文件无法自动关闭（保护进程/结束失败）：$refuseText") "WARN"
-                        $script:LblCleanProgress.Text = ("$($script:CleanFailedPaths.Count) 个文件被占用且无法自动关闭")
+                        $script:LblCleanProgress.Text = ("$($script:CleanFailedPaths.Count) 个文件被占用，无法关闭：$refuseText")
                     }
                 } else {
                     Write-Log "[清理] 用户取消自动关闭占用程序，跳过重试" "WARN"
                 }
             } else {
                 $refuseText = @($probe.refused) -join '、'
+                $autoCloseRefused = @($probe.refused)
                 Write-Log ("[清理] 占用文件无法自动关闭（系统关键程序/无主文件）$refuseText") "WARN"
-                $script:LblCleanProgress.Text = ("$($script:CleanFailedPaths.Count) 个文件被系统关键程序占用，无法自动关闭")
+                if ($refuseText) {
+                    $script:LblCleanProgress.Text = ("$($script:CleanFailedPaths.Count) 个文件被占用，无法关闭：$refuseText")
+                } else {
+                    $script:LblCleanProgress.Text = ("$($script:CleanFailedPaths.Count) 个文件被占用且无用户态进程可关闭")
+                }
             }
         }
 
@@ -271,13 +278,14 @@
         $totalGB = [math]::Round($totalFreed / 1GB, 2)
         $msg = if ($totalGB -ge 1) { "共释放 ${totalGB} GB 空间" } else { "共释放 ${totalMB} MB 空间" }
         $failedNote = if ($filesFailed -gt 0) { "，$filesFailed 个被占用未能删除" } else { "" }
+        $refusedNote = if (@($autoCloseRefused).Count -gt 0) { "`n未能关闭的占用程序：" + (@($autoCloseRefused) -join '、') } else { "" }
         Write-Log "清理完成！$msg，删除 $filesDeleted 个文件$failedNote" "SUCCESS"
         $script:LblCleanProgress.Text = "清理完成"
 
         $this.Enabled = $true
         $this.Text = "开始清理"
 
-        [System.Windows.Forms.MessageBox]::Show("清理完成！`n$msg`n删除 $filesDeleted 个文件$failedNote", "完成", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Information)
+        [System.Windows.Forms.MessageBox]::Show("清理完成！`n$msg`n删除 $filesDeleted 个文件$failedNote$refusedNote", "完成", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Information)
         } catch {
             Write-Log "清理出错: $($_.Exception.Message)" "ERROR"
             $script:BtnCancelClean.Enabled = $false

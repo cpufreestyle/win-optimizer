@@ -422,6 +422,7 @@ Describe 'Optimize.Core clean lock-owners (auto-close owners of stuck files)' {
         [string]$ProcessName
         [bool]$HasExited = $false
         [int]$RefuseClose = 0
+        [IntPtr]$MainWindowHandle = [IntPtr]1
         [bool]CloseMainWindow() {
             if ($this.RefuseClose -gt 0) { $this.RefuseClose--; throw 'close refused by user' }
             return $true
@@ -518,13 +519,18 @@ Describe 'Optimize.Core clean lock-owners (auto-close owners of stuck files)' {
 
     It 'a dead holder process is reported, not fatal' {
         $sp = Start-Process -FilePath 'cmd.exe' -ArgumentList '/c','exit 0' -PassThru
-        Start-Sleep -Milliseconds 400
-        Mock Get-FileLockOwnerPids { @{ ok = $false; pids = @() } }
-        Mock Get-CimInstance { [PSCustomObject]@{ ProcessId = $sp.Id } }
-        $r = Close-CleanLockOwners -LockPaths @('C:\temp\a.txt') -WhatIf
-        $r.ok | Should -BeTrue
-        @($r.unknown) | Should -Match 'PID'
-        @($r.closed).Count | Should -Be 0
+        try {
+            # 显式等它退出（旧写法只 sleep 400ms，慢机器上进程还活着 → 偶发失败）
+            [void]$sp.WaitForExit(10000)
+            Mock Get-FileLockOwnerPids { @{ ok = $false; pids = @() } }
+            Mock Get-CimInstance { [PSCustomObject]@{ ProcessId = $sp.Id } }
+            $r = Close-CleanLockOwners -LockPaths @('C:\temp\a.txt') -WhatIf
+            $r.ok | Should -BeTrue
+            @($r.unknown) | Should -Match 'PID'
+            @($r.closed).Count | Should -Be 0
+        } finally {
+            try { $sp.Kill() } catch { }
+        }
     }
 
     It 'Get-FileLockOwnerPids finds the real holder of a locked file via Restart Manager' {
@@ -551,6 +557,42 @@ Describe 'Optimize.Core clean lock-owners (auto-close owners of stuck files)' {
         $r.ok | Should -BeTrue
         @($r.closed) | Should -Contain 'notepad'
         Assert-MockCalled -CommandName 'Get-CimInstance' -Times 0 -Scope It
+    }
+
+    It 'force-closes a windowless holder without the old 3 second grace wait' {
+        # 回归：没有主窗口的进程 CloseMainWindow 永远无效，旧实现每个进程白等 3 秒，
+        # 多个占用程序时看起来就是「点了没反应、进程也不退」。
+        $p = Start-Process -FilePath 'ping.exe' -ArgumentList '-n','60','127.0.0.1' -PassThru -WindowStyle Hidden
+        try {
+            Start-Sleep -Milliseconds 400
+            Mock Get-FileLockOwnerPids { @{ ok = $true; pids = @($p.Id) } }
+            $sw = [Diagnostics.Stopwatch]::StartNew()
+            $r = Close-CleanLockOwners -LockPaths @('C:\temp\a.txt') -Confirm
+            $sw.Stop()
+            @($r.closed) | Should -Contain 'ping'
+            $sw.ElapsedMilliseconds | Should -BeLessThan 2000
+            (Get-Process -Id $p.Id -ErrorAction SilentlyContinue) | Should -BeNullOrEmpty
+        } finally {
+            # 用 Process.Kill() 而不是 Stop-Process：本用例里 Stop-Process 可能被 Mock 成空操作
+            try { $p.Kill() } catch { }
+        }
+    }
+
+    It 'reports a holder that refuses to exit instead of claiming it was closed' {
+        # 回归：旧实现不校验是否真的退出，Stop-Process 失败/无效时会误报「已结束」，
+        # 随后重试清理必然失败，用户看到的却是「进程没退」。
+        $p = Start-Process -FilePath 'ping.exe' -ArgumentList '-n','60','127.0.0.1' -PassThru -WindowStyle Hidden
+        try {
+            Start-Sleep -Milliseconds 400
+            Mock Get-FileLockOwnerPids { @{ ok = $true; pids = @($p.Id) } }
+            Mock Stop-Process { }
+            $r = Close-CleanLockOwners -LockPaths @('C:\temp\a.txt') -Confirm
+            @($r.closed).Count | Should -Be 0
+            @($r.refused) | Should -Match '进程未退出'
+            (Get-Process -Id $p.Id -ErrorAction SilentlyContinue) | Should -Not -BeNullOrEmpty
+        } finally {
+            try { $p.Kill() } catch { }
+        }
     }
 
     It 'Close-CleanLockOwners reports unknown paths when Restart Manager finds no holder' {

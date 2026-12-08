@@ -165,6 +165,9 @@ if ($script:CleanFailedPaths.Count -gt 0) {
                     $script:totalFreed += $rres.bytes
                     Write-Host "  [重试] $($entry.Value.label) : 补删 $($rres.deleted) 个，释放 $([math]::Round($rres.bytes / 1MB, 2)) MB，仍失败 $($rres.failed) 个" -ForegroundColor Green
                 }
+                if (@($kill.refused).Count -gt 0) {
+                    Write-Host ("  [未能关闭] " + (@($kill.refused) -join '、') + "（这些程序占用的文件仍会保留）") -ForegroundColor Yellow
+                }
             } else {
                 Write-Host ("  [跳过] 占用程序结束失败：" + (@($kill.refused) -join '、')) -ForegroundColor Yellow
             }
