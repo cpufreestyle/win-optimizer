@@ -786,6 +786,38 @@ lib 侧 6 个（默认 simple / 磁盘往返 / 非法值抛错 / 损坏文件降
 开发缓存目标齐全、组件存储预估/执行的权限与预演分支、空间报告排序、GUI 契约（后台 Runspace /
 取消路径 / 分组筛选 / TOP 按钮）。
 
+### 3.29 新增「应用缓存」清理组（v3.11.19，2026-12-08）
+
+**背景**：v3.11.18 上线后用「空间占用 TOP」逐层定位，发现 `AppData` 68.25 GB 才是 C 盘真正的头，
+其中大部分是各应用的**可再生缓存**。逐层下钻结果：
+
+| 路径 | 占用 | 判定 |
+|------|------|------|
+| `Roaming\kingsoft\wps_international\addons` | 6.41 GB | WPS 国际版插件池 → **可清**（按需重下） |
+| `Roaming\kingsoft\wps\addons` | 2.58 GB | WPS 插件池 → **可清**（按需重下） |
+| `Roaming\Tencent\ssbzwy\upgrade` | 1.50 GB | 应用宝升级包 → **可清** |
+| `Local\Doubao\User Data\update` | 815 MB | 豆包更新包 → **可清** |
+| `Roaming\Tencent\ssbzwy\Log` | 745 MB | 应用宝日志 → **可清** |
+| `Local\Doubao\User Data\Default\*Cache*` | 220 MB | 豆包 Chromium 缓存（通配符展开 5 个子目录）→ **可清** |
+| `Roaming\craft-anything\engines` | 5.83 GB | 引擎本体 → 不清 |
+| `Roaming\Tencent\xwechat` | 2.40 GB | **微信聊天数据** → 不清 |
+| `Roaming\Tencent\Marvis\User` | 3.10 GB | 用户数据 → 不清 |
+| `~\.qclaw\workspace` / `~\.marvis\workspace` | 6.58 GB | AI 工具工作区 → 不清 |
+| `~\.config\magpie` | 5.32 GB | magpie 数据 → 不清 |
+| `~\.codex\sessions` | 2.05 GB | 会话记录 → 不清 |
+
+新增 6 项（`wpsaddons` / `wpsaddonsintl` / `doubaoupd` / `doubaocache` / `ssbzwyupgrade` / `ssbzwylog`），
+归入新分组「应用缓存」，清理目标总数 33 → **44**，本机实测新增项合计 **11.99 GB**。
+
+**安全红线（已有用例守护）**：清理清单绝不指向
+`documents` / `downloads` / `xwechat` / `workspace` / `node_modules` 等用户数据与程序本体。
+
+**维护提醒**：
+- 应用缓存路径是**特定应用专属**的，老电脑上不存在时会被自动跳过（`Remove-FolderContent` 对不存在路径直接返回）。
+- `addons`（插件池）删除后应用会**按需重新下载**，第一次启动会慢 —— 名称里已写明。
+- 判断「能不能清」的顺序：先看是不是用户数据（聊天记录 / 文档 / 工作区）→ 再看是不是可再生缓存
+  → 最后才看是不是程序本体。
+
 ## 4. 三端文件地图（按域）
 
 > 命名约定：CLI = `NN-Name.ps1`，GUI 页面 = `gui/pages/Name.ps1`，WebUI = `NN_name.ps1`。
