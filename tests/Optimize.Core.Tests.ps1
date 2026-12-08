@@ -191,8 +191,15 @@ Describe 'Optimize.Core clean targets (shared with WebUI)' {
     }
 
     It 'clean targets include the app update packages and log caches' {
-        $keys = @(Get-CleanTargets -All | ForEach-Object { $_.key })
+        # 配置里声明的 key（不管本机有没有这些目录，都必须声明了）
+        $cfg = Get-OptConfig
+        $declared = @($cfg.clean_targets | ForEach-Object { $_.key })
         foreach ($k in 'wpsaddons', 'wpsaddonsintl', 'doubaoupd', 'doubaocache', 'ssbzwyupgrade', 'ssbzwylog') {
+            $declared | Should -Contain $k
+        }
+        # 非通配符的目标一定会出现在展开结果里（路径不存在时由清理环节跳过）
+        $keys = @(Get-CleanTargets -All | ForEach-Object { $_.key })
+        foreach ($k in 'wpsaddons', 'wpsaddonsintl', 'doubaoupd', 'ssbzwyupgrade', 'ssbzwylog') {
             $keys | Should -Contain $k
         }
     }
