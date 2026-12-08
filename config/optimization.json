@@ -1,5 +1,5 @@
 {
-  "version": "3.11.18",
+  "version": "3.11.19",
     "description": "老电脑优化配置文件",
     "services": {
         "safe_to_disable": [
@@ -146,6 +146,12 @@
         { "key": "nodegyp",    "group": "开发缓存",      "name": "node-gyp 头文件缓存",    "path": "%LOCALAPPDATA%\\node-gyp",                                "web": true },
         { "key": "gobuild",    "group": "开发缓存",      "name": "Go 编译缓存",           "path": "%LOCALAPPDATA%\\go-build",                                "web": true },
         { "key": "cargocache", "group": "开发缓存",      "name": "Cargo 依赖缓存",        "path": "%USERPROFILE%\\.cargo\\registry\\cache",                  "web": true },
-        { "key": "wupgrdold",  "group": "升级残留",      "name": "旧版 Windows 升级残留",   "path": "C:\\$WINDOWS.~BT.old_*",                                  "web": true }
+        { "key": "wupgrdold",  "group": "升级残留",      "name": "旧版 Windows 升级残留",   "path": "C:\\$WINDOWS.~BT.old_*",                                  "web": true },
+        { "key": "wpsaddons",     "group": "应用缓存",      "name": "WPS 插件缓存（会按需重下）",           "path": "%APPDATA%\\kingsoft\\wps\\addons",                      "web": true },
+        { "key": "wpsaddonsintl", "group": "应用缓存",      "name": "WPS 国际版插件缓存",               "path": "%APPDATA%\\kingsoft\\wps_international\\addons",        "web": true },
+        { "key": "doubaoupd",     "group": "应用缓存",      "name": "豆包更新包",                     "path": "%LOCALAPPDATA%\\Doubao\\User Data\\update",             "web": true },
+        { "key": "doubaocache",   "group": "应用缓存",      "name": "豆包网页缓存",                    "path": "%LOCALAPPDATA%\\Doubao\\User Data\\Default\\*Cache*",   "web": true },
+        { "key": "ssbzwyupgrade", "group": "应用缓存",      "name": "应用宝升级包",                    "path": "%APPDATA%\\Tencent\\ssbzwy\\upgrade",                   "web": true },
+        { "key": "ssbzwylog",     "group": "应用缓存",      "name": "应用宝日志",                     "path": "%APPDATA%\\Tencent\\ssbzwy\\Log",                       "web": true }
     ]
 }

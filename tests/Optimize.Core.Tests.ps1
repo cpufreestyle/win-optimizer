@@ -190,6 +190,26 @@ Describe 'Optimize.Core clean targets (shared with WebUI)' {
         }
     }
 
+    It 'clean targets include the app update packages and log caches' {
+        $keys = @(Get-CleanTargets -All | ForEach-Object { $_.key })
+        foreach ($k in 'wpsaddons', 'wpsaddonsintl', 'doubaoupd', 'doubaocache', 'ssbzwyupgrade', 'ssbzwylog') {
+            $keys | Should -Contain $k
+        }
+    }
+
+    It 'never points at user documents, chat history or app data stores' {
+        # 这些是用户数据/程序本体，清了会丢东西或破坏应用
+        foreach ($x in (Get-CleanTargets -All)) {
+            $p = $x.path.ToLower()
+            $p | Should -Not -Match 'documents'
+            $p | Should -Not -Match 'downloads'
+            $p | Should -Not -Match 'xwechat'
+            $p | Should -Not -Match '\\users\\[^\\]+\\documents'
+            $p | Should -Not -Match 'workspace'
+            $p | Should -Not -Match 'node_modules'
+        }
+    }
+
     It 'expands wildcard target paths into the real directories' {
         # C:\$WINDOWS.~BT.old_* 这类升级残留路径带通配符，
         # 必须展开成实际存在的目录，否则清理时会被当成「路径不存在」直接跳过。
