@@ -959,9 +959,25 @@ function Close-CleanLockOwners {
     foreach ($proc in $targets) {
         try {
             if (-not $WhatIf) {
-                [void]$proc.CloseMainWindow()
-                [void]$proc.WaitForExit(3000)
-                if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force -ErrorAction Stop }
+                $procLabel = [string]$proc.ProcessName
+                # 只有带主窗口的进程才值得先发 WM_CLOSE（让它自己保存/退出）；
+                # 后台进程 CloseMainWindow 不会生效，旧写法还要白等 3 秒，多开几个占用程序就像卡住。
+                $hasWindow = $false
+                try { $hasWindow = ($proc.MainWindowHandle -ne [IntPtr]::Zero) } catch { }
+                if ($hasWindow) {
+                    [void]$proc.CloseMainWindow()
+                    [void]$proc.WaitForExit(2000)
+                }
+                if (-not $proc.HasExited) {
+                    Stop-Process -Id $proc.Id -Force -ErrorAction Stop
+                    # 等到真正退出再报告成功：进程没退，文件句柄就不会释放，重试清理必然还是失败
+                    [void]$proc.WaitForExit(5000)
+                }
+                if (-not $proc.HasExited) {
+                    $result.refused += ('{0}（进程未退出）' -f $procLabel)
+                    Write-OptLog ("[占用] 结束失败：{0}（PID {1}）仍在运行" -f $procLabel, $proc.Id) 'WARN'
+                    continue
+                }
             }
             $result.closed += $proc.ProcessName
             if (-not $WhatIf) {

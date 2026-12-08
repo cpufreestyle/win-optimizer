@@ -705,6 +705,37 @@ lib 侧 6 个（默认 simple / 磁盘往返 / 非法值抛错 / 损坏文件降
 - 后台 Runspace 是独立作用域：EXE 里函数虽然是内联的，但 Runspace 里**看不到**，需要 dot-source lib；
   单独拷走 EXE（没有 `lib\`）时用 Clean.ps1 里的内联兜底实现。
 
+### 3.27 修复「清理时占用程序没有退出」（v3.11.17，2026-12-08）
+
+**现象**：清理垃圾时提示「将关闭以下程序后重试清理」，确认后程序没有退出，文件仍被占用、
+重试依旧失败；多等几秒才有反应，像是卡住。
+
+**根因**（`lib/Optimize.Core.ps1` 的 `Close-CleanLockOwners`）：
+
+1. 每个目标进程都先 `CloseMainWindow()` 再 `WaitForExit(3000)`。**后台进程没有主窗口**，
+   `CloseMainWindow()` 永远返回 false，3 秒照样白等；占用程序一多就是十几秒的无反馈等待。
+2. `Stop-Process -Force` 之后**没有等待/校验进程是否真的退出**，无论成功与否都写进 `closed`，
+   于是出现「日志说已结束、程序还在」的假成功，后续重试自然全部失败。
+
+**修复**：
+
+- 只有 `MainWindowHandle -ne 0` 的进程才走「优雅关闭 → 等 2 秒」；无主窗口的直接 `Stop-Process -Force`。
+- 结束之后 `WaitForExit(5000)` 校验；仍未退出则计入 `refused`（「进程未退出」），不谎报成功。
+- GUI 清理完成的提示框与 CLI 输出都会列出未能关闭的占用程序，便于手动处理。
+
+**实测**（`_scratch/repro-lock.ps1` / `repro-lockwin.ps1`，gitignore）：
+
+| 场景 | 修复前 | 修复后 |
+|------|--------|--------|
+| 无窗口进程（python 独占锁文件） | 3,296 ms 才结束 | **208 ms**，验证已退出、文件可删 |
+| 有窗口进程（wscript 弹窗持锁） | 3 s 后才优雅关闭 | **534 ms**，先 WM_CLOSE，未退出才强杀 |
+
+**测试**：新增 2 条用例（`ping.exe` 无窗口持锁 → <2s 内结束；`Mock Stop-Process` 杀不掉 → 必须报「进程未退出」），
+并修掉长期偶发的 `a dead holder process is reported, not fatal`（改用 `WaitForExit(10000)` 代替 `Start-Sleep 400ms`）。
+
+**维护提醒**：判断「进程已关闭」必须以 `HasExited` 为准，不能以「调用了 Stop-Process」为准；
+清理类功能里任何 `WaitForExit(固定秒数)` 之前，先确认该进程确实有窗口可关。
+
 ## 4. 三端文件地图（按域）
 
 > 命名约定：CLI = `NN-Name.ps1`，GUI 页面 = `gui/pages/Name.ps1`，WebUI = `NN_name.ps1`。
