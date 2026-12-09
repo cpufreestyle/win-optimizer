@@ -6245,12 +6245,22 @@ function Get-OrphanMigrationCopies {
 
 # 删除迁移孤儿副本（并清理失效联接）。返回 @{ ok; removed; freedMB; details; error }
 function Remove-OrphanMigrationCopies {
-    param([string]$TargetDrive = 'D:', [switch]$WhatIf, [switch]$IncludeAmbiguous)
+    param([string]$TargetDrive = 'D:', [string[]]$Paths = @(), [switch]$WhatIf, [switch]$IncludeAmbiguous)
     $result = [PSCustomObject]@{ ok = $true; removed = 0; freedMB = 0; details = @(); error = $null }
     $orphans = @(Get-OrphanMigrationCopies -TargetDrive $TargetDrive)
+    $onlyPaths = @($Paths | Where-Object { $_ })
+    $explicit = [bool]($onlyPaths.Count -gt 0)
     foreach ($o in $orphans) {
-        # 'duplicate'（两个 Program Files 根下同名）无法自动判断哪份在用，默认不删
-        if ($o.Kind -ne 'noJunction' -and -not $IncludeAmbiguous) {
+        if ($explicit) {
+            $matched = $false
+            foreach ($p in $onlyPaths) {
+                if ([string]::Equals([string]$o.Path, [string]$p, [System.StringComparison]::OrdinalIgnoreCase)) { $matched = $true; break }
+            }
+            if (-not $matched) { continue }
+        }
+        # 'duplicate'（两个 Program Files 根下同名）无法自动判断哪份在用；
+        # 只有用户在 GUI 里逐项确认（-Paths）或显式 -IncludeAmbiguous 时才删。
+        if ($o.Kind -ne 'noJunction' -and -not $explicit -and -not $IncludeAmbiguous) {
             $result.details += [PSCustomObject]@{ name = $o.Name; path = $o.Path; kind = $o.Kind; sizeMB = $o.SizeMB; removed = $false; reason = $o.Reason }
             continue
         }

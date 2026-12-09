@@ -5368,3 +5368,34 @@ Describe 'Optimize.Core orphan safety and PowerShell 7 preference' {
         $lib | Should -Match 'Get-Command pwsh\.exe'
     }
 }
+
+
+Describe 'Migration orphan copies: per-item confirmation path' {
+    BeforeAll {
+        $script:CoreText = [System.IO.File]::ReadAllText((Join-Path $PWD.Path 'lib\Optimize.Core.ps1'))
+        $script:CleanText = [System.IO.File]::ReadAllText((Join-Path $PWD.Path 'gui\pages\Clean.ps1'))
+    }
+
+    It 'Remove-OrphanMigrationCopies supports -Paths with exact-match filtering' {
+        $script:CoreText | Should -Match '\$Paths = @\(\)'
+        $script:CoreText | Should -Match '\$explicit = \[bool\]\(\$onlyPaths.Count -gt 0\)'
+        $script:CoreText | Should -Match 'StringComparison\]::OrdinalIgnoreCase'
+    }
+
+    It 'the -Paths guard still confines deletion to Program Files Migrated' {
+        $script:CoreText | Should -Match 'Program Files Migrated'
+        $script:CoreText | Should -Match 'if \(\$parent -ne '
+    }
+
+    It 'an explicit -Paths selection overrides the duplicate safety skip' {
+        $script:CoreText | Should -Match '\$o.Kind -ne ''noJunction'' -and -not \$explicit -and -not \$IncludeAmbiguous'
+    }
+
+    It 'the GUI separates automatic and manual orphan confirmation' {
+        $script:CleanText | Should -Match 'autoOrphans.*noJunction'
+        $script:CleanText | Should -Match 'manualOrphans'
+        $script:CleanText | Should -Match '需人工确认的迁移副本'
+        $script:CleanText | Should -Match 'Remove-OrphanMigrationCopies -Paths @\(\$item.Path\)'
+        $script:CleanText | Should -Match '不确定请点「否」保留'
+    }
+}
