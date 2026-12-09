@@ -917,6 +917,28 @@ foreach ($item in $navItems) {
     $sidePanel.Controls.Add($btn)
 }
 
+# 切换到指定页面（供页面内按钮调用，避免侧边栏按钮与页面逻辑各写一份）
+function Switch-ToPage {
+    param([string]$Key)
+    if (-not $script:Pages.ContainsKey($Key)) { return }
+    foreach ($k in $script:NavButtons.Keys) {
+        $script:NavButtons[$k].BackColor = $Theme.BgDark
+        $script:NavButtons[$k].ForeColor = $Theme.TextDim
+    }
+    if ($script:NavButtons.ContainsKey($Key)) {
+        $script:NavButtons[$Key].BackColor = $Theme.Accent
+        $script:NavButtons[$Key].ForeColor = $Theme.ButtonText
+    }
+    foreach ($pn in $script:Pages.Keys) {
+        $script:Pages[$pn].Visible = ($pn -eq $Key)
+    }
+    $script:CurrentPage = $Key
+    $script:Pages[$Key].AutoScrollPosition = New-Object System.Drawing.Point(0, 0)
+    if ($script:HeaderTitles.ContainsKey($Key)) {
+        $script:HeaderLabel.Text = $script:HeaderTitles[$Key]
+    }
+}
+
 # 默认选中仪表盘
 $script:NavButtons["Dashboard"].BackColor = $Theme.Accent
 $script:NavButtons["Dashboard"].ForeColor = $Theme.ButtonText

@@ -879,6 +879,30 @@ VS 确实在用它，联接有效，不能删。
   旧的那侧联接就成了废弃入口。
 - `Optimized` 目录与主版本是硬链接，删它省不出空间，判定逻辑要认得它。
 
+### 3.31 清理页直达「程序迁移到 D 盘」（v3.11.21，2026-12-12）
+
+**问题**：用户问「能不能在程序里面迁移」—— 功能其实早在 v3.11.13 就有（GUI「磁盘优化」页底部
+「C 盘程序迁移到 D 盘」+ CLI 菜单 `[M]`），但入口太深：
+
+- 要先点侧边栏「磁盘优化」，再滚到页面最底部（列表区在 y=610，按钮在 y=785）；
+- 还要再点一次「扫描可迁移程序」才会有列表；
+- 标题是「磁盘优化」，完全看不出这里还有迁移功能。
+
+**改动**：
+
+1. `OptimizeGUI.ps1` 新增 `Switch-ToPage` 函数：把侧边栏按钮的切换逻辑（高亮、页面可见性、
+   `CurrentPage`、滚动位置归零、顶部标题）抽成可复用函数，页内按钮直接调用，不再各写一份。
+2. `gui/pages/Clean.ps1` 右上角新增「程序迁移到 D 盘」按钮：一点 → `Switch-ToPage -Key 'Disk'`
+   → 自动 `Refresh-MigrationList`，列表立刻有内容。
+3. `gui/pages/Disk.ps1` 新增具名函数 `Refresh-MigrationList`（包一层 `$script:RefreshMigList`，
+   供跨页调用），并把迁移区标题改为「程序迁移到 D 盘（把 C 盘的大程序搬到 D 盘，原路径照常可用）」。
+
+**维护提醒**：
+- 无头 harness 里 `PerformClick()` 对父容器不可见的控件不会触发（Windows 只在控件可见时才发 Click）。
+  验证页内按钮要直接 `OnClick.Invoke(...)` 或先调 `Switch-ToPage`。
+- 跨页调用页面脚本块（`$script:xxx = { ... }`）时，页面函数必须在**主脚本作用域**可见 ——
+  所以 `Refresh-MigrationList` 要定义在 `gui/pages/Disk.ps1` 顶层，而不是塞在 `Build-DiskPage` 内部。
+
 ## 4. 三端文件地图（按域）
 
 > 命名约定：CLI = `NN-Name.ps1`，GUI 页面 = `gui/pages/Name.ps1`，WebUI = `NN_name.ps1`。
