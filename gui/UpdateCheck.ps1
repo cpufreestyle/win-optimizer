@@ -69,11 +69,25 @@ function Show-UpdatePrompt {
         $hasUpdate = ($latest -ne $current)
     }
     if ($hasUpdate) {
-        $msg = "发现新版本：$($Release.tag_name)`n`n当前版本：$current`n下载地址：$($Release.html_url)`n`n是否打开下载页面？"
-        $r = [System.Windows.Forms.MessageBox]::Show($msg, "发现更新", [System.Windows.Forms.MessageBoxButtons]::YesNo, [System.Windows.Forms.MessageBoxIcon]::Information)
+        # 读取 EXE 资产大小供展示
+        $sizeInfo = ""
+        if ($Release.assets) {
+            foreach ($a in $Release.assets) {
+                if ($a.name -match '^PC-Optimizer.*\.exe$') {
+                    $sizeMB = [Math]::Round($a.size / 1MB, 1)
+                    $sizeInfo = "`n文件大小：约 ${sizeMB} MB"
+                    break
+                }
+            }
+        }
+        $msg = "发现新版本：$($Release.tag_name)`n`n当前版本：$current$sizeInfo`n`n[是] 自动下载并安装更新`n[否] 打开下载页面`n[取消] 稍后再说"
+        $r = [System.Windows.Forms.MessageBox]::Show($msg, "发现更新", [System.Windows.Forms.MessageBoxButtons]::YesNoCancel, [System.Windows.Forms.MessageBoxIcon]::Information)
         if ($r -eq [System.Windows.Forms.DialogResult]::Yes) {
+            Invoke-AppAutoUpdate -Release $Release
+        } elseif ($r -eq [System.Windows.Forms.DialogResult]::No) {
             Start-Process $Release.html_url
         }
+        # Cancel = 稍后再说，不动作
     } elseif (-not $QuietWhenLatest) {
         [System.Windows.Forms.MessageBox]::Show("当前已是最新版本 ($current)。", "检查更新", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Information)
     }
@@ -187,4 +201,240 @@ function Start-BackgroundUpdateCheck {
         }
         $script:UpdateCheckAsync = $null
     }
+}
+
+# ============================================================
+#  自动更新：下载 EXE → 退出当前实例 → helper 替换文件 → 重启
+# ============================================================
+
+function Get-AppUpdateAssetUrl {
+    param($Release)
+    if (-not $Release.assets) { return $null }
+    foreach ($a in $Release.assets) {
+        if ($a.name -match '^PC-Optimizer.*\.exe$') {
+            return $a.browser_download_url
+        }
+    }
+    return $null
+}
+
+function Invoke-AppAutoUpdate {
+    param([Parameter(Mandatory=$true)]$Release)
+
+    # 仅 EXE 模式支持自替换；源码运行退回打开下载页
+    $procName = [System.Diagnostics.Process]::GetCurrentProcess().ProcessName
+    if ($procName -ne 'PC-Optimizer') {
+        Start-Process $Release.html_url
+        return
+    }
+
+    $url = Get-AppUpdateAssetUrl -Release $Release
+    if (-not $url) {
+        [System.Windows.Forms.MessageBox]::Show(
+            "当前 Release 未提供 PC-Optimizer.exe 下载文件。",
+            "无法自动更新",
+            [System.Windows.Forms.MessageBoxButtons]::OK,
+            [System.Windows.Forms.MessageBoxIcon]::Warning)
+        return
+    }
+
+    $tempExe    = Join-Path $env:TEMP "PC-Optimizer-update-$([guid]::NewGuid().ToString('N')).exe"
+    $targetExe  = [System.Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
+    $currentPid = [System.Diagnostics.Process]::GetCurrentProcess().Id
+
+    # ---- 进度窗体 ----
+    $progForm = New-Object System.Windows.Forms.Form
+    $progForm.Text = "程序更新"
+    $progForm.Size = New-Object System.Drawing.Size(420, 150)
+    $progForm.StartPosition = 'CenterParent'
+    $progForm.FormBorderStyle = 'FixedDialog'
+    $progForm.MaximizeBox = $false
+    $progForm.MinimizeBox = $false
+    $progForm.ControlBox = $false
+    $progForm.TopMost = $true
+
+    $lblStatus = New-Object System.Windows.Forms.Label
+    $lblStatus.Text = "正在下载更新..."
+    $lblStatus.Location = New-Object System.Drawing.Point(20, 18)
+    $lblStatus.Size = New-Object System.Drawing.Size(370, 22)
+    $progForm.Controls.Add($lblStatus)
+
+    $pb = New-Object System.Windows.Forms.ProgressBar
+    $pb.Location = New-Object System.Drawing.Point(20, 48)
+    $pb.Size = New-Object System.Drawing.Size(370, 22)
+    $pb.Maximum = 100
+    $pb.Value = 0
+    $progForm.Controls.Add($pb)
+
+    $lblPct = New-Object System.Windows.Forms.Label
+    $lblPct.Text = "准备中..."
+    $lblPct.Location = New-Object System.Drawing.Point(20, 78)
+    $lblPct.Size = New-Object System.Drawing.Size(370, 20)
+    $progForm.Controls.Add($lblPct)
+
+    # 初始化状态（Timer handler 通过 $script: 作用域访问）
+    $script:_updDL = @{
+        PS        = $null
+        Async     = $null
+        Timer     = $null
+        Ticks     = 0
+        Form      = $progForm
+        PB        = $pb
+        LblPct    = $lblPct
+        TempExe   = $tempExe
+        TargetExe = $targetExe
+        CurrentPid = $currentPid
+        Url       = $url
+        Done      = $false
+        Success   = $false
+        Error     = $null
+    }
+
+    # ---- 后台下载（独立 PS Runspace，避免跨线程 PS 崩溃）----
+    try {
+        $dps = [PowerShell]::Create()
+        [void]$dps.AddScript({
+            param($DlUrl, $Dest)
+            try {
+                [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.SecurityProtocolType]'Tls12'
+                $wc = New-Object System.Net.WebClient
+                $wc.Headers.Add("User-Agent", "PC-Optimizer-Updater")
+                $wc.DownloadFile($DlUrl, $Dest)
+                if ((Test-Path $Dest) -and (Get-Item $Dest).Length -gt 0) {
+                    return @{ ok = $true; bytes = (Get-Item $Dest).Length }
+                }
+                return @{ ok = $false; error = "下载完成但文件为空" }
+            } catch {
+                return @{ ok = $false; error = $_.Exception.Message }
+            }
+        }).AddParameter("DlUrl", $url).AddParameter("Dest", $tempExe)
+
+        $script:_updDL.PS    = $dps
+        $script:_updDL.Async = $dps.BeginInvoke()
+    } catch {
+        [System.Windows.Forms.MessageBox]::Show(
+            "启动下载失败: $($_.Exception.Message)",
+            "错误",
+            [System.Windows.Forms.MessageBoxButtons]::OK,
+            [System.Windows.Forms.MessageBoxIcon]::Error)
+        $script:_updDL = $null
+        return
+    }
+
+    # ---- UI 定时器（500 ms 轮询）----
+    $tmr = New-Object System.Windows.Forms.Timer
+    $tmr.Interval = 500
+    $script:_updDL.Timer = $tmr
+
+    $tmr.Add_Tick({
+        $st = $script:_updDL
+        if (-not $st -or $st.Done) { return }
+        $st.Ticks++
+
+        # 进度条：无实时回调，按时间线性模拟，封顶 90%
+        $pct = [Math]::Min(90, $st.Ticks * 2)
+        $st.PB.Value = $pct
+        $st.LblPct.Text = "${pct}%"
+
+        # 超时 60 秒
+        if ($st.Ticks -gt 120) {
+            $st.Done  = $true
+            $st.Error = "下载超时"
+            try { $st.Timer.Stop(); $st.Timer.Dispose() } catch { }
+            try { $st.PS.Dispose() } catch { }
+            if (Test-Path $st.TempExe) { Remove-Item $st.TempExe -Force -ErrorAction SilentlyContinue }
+            $st.Form.Close()
+            return
+        }
+
+        # 下载完成
+        if ($st.Async.IsCompleted) {
+            $st.Done = $true
+            try { $st.Timer.Stop(); $st.Timer.Dispose() } catch { }
+
+            $result = $null
+            try { $result = $st.PS.EndInvoke($st.Async) } catch { }
+            try { $st.PS.Dispose() } catch { }
+
+            $ok = ($result -and $result.Count -gt 0 -and $result[0].ok)
+            if ($ok) {
+                $st.PB.Value = 100
+                $st.LblPct.Text = "100%"
+                $st.Success = $true
+            } else {
+                $st.Error = if ($result -and $result.Count -gt 0 -and $result[0].error) { $result[0].error } else { "未知错误" }
+                if (Test-Path $st.TempExe) { Remove-Item $st.TempExe -Force -ErrorAction SilentlyContinue }
+            }
+            $st.Form.Close()
+        }
+    })
+
+    $tmr.Start()
+    $progForm.ShowDialog($script:MainForm) | Out-Null
+
+    # ---- ShowDialog 返回后处理结果 ----
+    $st = $script:_updDL
+    if ($st -and $st.Success) {
+        # 写出 helper 脚本到 %TEMP%（单引号 here-string，内容完全字面）
+        $helperScript = @'
+param(
+    [Parameter(Mandatory=$true)][string]$NewExe,
+    [Parameter(Mandatory=$true)][string]$Target,
+    [string]$Backup = '',
+    [int]$WaitPid = 0,
+    [switch]$Restart
+)
+$maxWait = 30; $waited = 0
+while ($waited -lt $maxWait) {
+    if ($WaitPid -gt 0) {
+        $p = Get-Process -Id $WaitPid -ErrorAction SilentlyContinue
+        if (-not $p) { break }
+    }
+    try {
+        $fs = [System.IO.File]::Open($Target, 'Open', 'ReadWrite', 'None')
+        $fs.Close()
+        break
+    } catch {
+        Start-Sleep -Milliseconds 500
+        $waited += 0.5
+    }
+}
+if ($waited -ge $maxWait) { exit 1 }
+if ($Backup) { Copy-Item $Target $Backup -Force }
+Copy-Item $NewExe $Target -Force
+Remove-Item $NewExe -Force -ErrorAction SilentlyContinue
+if ($Restart) { Start-Process $Target }
+'@
+        $helperPath = Join-Path $env:TEMP "PC-Optimizer-ApplyUpdate.ps1"
+        [System.IO.File]::WriteAllText($helperPath, $helperScript,
+            (New-Object System.Text.UTF8Encoding($false)))
+
+        # 启动 helper 进程：等当前进程退出 → 备份旧 EXE → 替换 → 重启
+        $pwsh  = Get-Command pwsh.exe -ErrorAction SilentlyContinue
+        $psExe = if ($pwsh) { $pwsh.Source } else { "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" }
+
+        Start-Process $psExe -ArgumentList @(
+            '-ExecutionPolicy', 'Bypass', '-NoProfile', '-WindowStyle', 'Hidden',
+            '-File', $helperPath,
+            '-NewExe',   $st.TempExe,
+            '-Target',   $st.TargetExe,
+            '-Backup',   "$($st.TargetExe).old",
+            '-WaitPid',  $st.CurrentPid,
+            '-Restart'
+        ) -WindowStyle Hidden
+
+        # 关闭主窗体（触发应用退出，helper 接管后续）
+        if ($script:MainForm -and -not $script:MainForm.IsDisposed) {
+            $script:MainForm.Close()
+        }
+
+    } elseif ($st -and $st.Error) {
+        [System.Windows.Forms.MessageBox]::Show(
+            "下载更新失败：`n$($st.Error)",
+            "更新失败",
+            [System.Windows.Forms.MessageBoxButtons]::OK,
+            [System.Windows.Forms.MessageBoxIcon]::Error)
+    }
+
+    $script:_updDL = $null
 }
