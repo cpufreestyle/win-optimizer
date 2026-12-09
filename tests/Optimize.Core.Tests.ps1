@@ -4862,6 +4862,53 @@ Describe 'Optimize.Core program migration to D drive' {
         }
     }
 
+    It 'never offers system component directories for migration' {
+        # 回归：`C:\Program Files (x86)\Microsoft` 本机占 17 GB（Edge / EdgeWebView /
+        # Copilot / EdgeUpdate），迁走它会破坏浏览器的 WebView 运行时与系统更新。
+        $cands = Get-MigratablePrograms
+        $paths = @($cands.Path | ForEach-Object { ([System.IO.Path]::GetFullPath($_)).TrimEnd('\').ToLower() })
+        foreach ($p in $paths) {
+            $p | Should -Not -Match 'common files'
+            $p | Should -Not -Match '\\microsoft(\\|$)'
+            $p | Should -Not -Match '\\dotnet(\\|$)'
+            $p | Should -Not -Match 'windows kits'
+            $p | Should -Not -Match 'windows defender'
+        }
+    }
+
+    It 'Test-ProtectedProgramPath rejects system and shared directories' {
+        foreach ($p in 'C:\Program Files (x86)\Microsoft',
+                       'C:\Program Files (x86)\Microsoft\EdgeCore',
+                       'C:\Program Files\Common Files',
+                       'C:\Program Files\dotnet',
+                       'C:\Program Files (x86)\Windows Kits') {
+            $g = Test-ProtectedProgramPath -Path $p
+            $g.protected | Should -BeTrue
+            $g.reason | Should -Not -BeNullOrEmpty
+        }
+    }
+
+    It 'Test-ProtectedProgramPath allows ordinary third-party programs' {
+        foreach ($p in 'C:\Program Files\Tencent\QQNT',
+                       'C:\Program Files\Google\Chrome',
+                       'C:\Program Files\Razer',
+                       'C:\Program Files (x86)\Sangfor') {
+            $g = Test-ProtectedProgramPath -Path $p
+            $g.protected | Should -BeFalse
+        }
+    }
+
+    It 'Move-ProgramToDrive refuses a protected directory' {
+        $r = Move-ProgramToDrive -SourcePath 'C:\Program Files (x86)\Microsoft' -TargetDrive 'D:' -WhatIf
+        $r.skipped | Should -BeTrue
+        $r.reason | Should -Match '系统'
+    }
+
+    It 'Move-ProgramToDrive refuses a protected shared directory' {
+        $r = Move-ProgramToDrive -SourcePath 'C:\Program Files\Common Files' -TargetDrive 'D:' -WhatIf
+        $r.skipped | Should -BeTrue
+    }
+
     It 'Move-ProgramToDrive rejects non-existent source' {
         $r = Move-ProgramToDrive -SourcePath 'C:\NotExistXxxYyyZzz' -TargetDrive 'D:' -WhatIf
         $r.ok | Should -BeFalse
@@ -5073,5 +5120,157 @@ Describe 'GUI clean page never scans folder sizes on the UI thread' {
 
     It 'no longer walks directories synchronously from the click handler' {
         $script:CleanPageText | Should -Not -Match 'Remove-FolderContent -Path \$script:CleanItems\[\$i\]\.Path'
+    }
+}
+
+
+Describe 'Optimize.Core stale app version cleanup and migration leftovers' {
+    BeforeAll {
+        . (Join-Path $PWD.Path 'lib\Optimize.Core.ps1')
+    }
+
+    It 'Get-StaleAppVersionDirs keeps the newest version and the non-version folders' {
+        $tmp = Join-Path $env:TEMP ('versions_' + (New-Guid).ToString('N'))
+        New-Item -ItemType Directory -Path (Join-Path $tmp '1.0.0.1') -Force | Out-Null
+        New-Item -ItemType Directory -Path (Join-Path $tmp '1.0.0.2') -Force | Out-Null
+        New-Item -ItemType Directory -Path (Join-Path $tmp '2.0.0.1') -Force | Out-Null
+        New-Item -ItemType Directory -Path (Join-Path $tmp 'Optimized') -Force | Out-Null
+        try {
+            $stale = @(Get-StaleAppVersionDirs -Root $tmp)
+            $names = @($stale | ForEach-Object { $_.name })
+            $names | Should -Contain '1.0.0.1'
+            $names | Should -Contain '1.0.0.2'
+            $names | Should -Not -Contain '2.0.0.1'
+            $names | Should -Not -Contain 'Optimized'
+            @($stale)[0].keep | Should -Be '2.0.0.1'
+        } finally { Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    It 'Get-StaleAppVersionDirs returns nothing when there is only one version' {
+        $tmp = Join-Path $env:TEMP ('versions1_' + (New-Guid).ToString('N'))
+        New-Item -ItemType Directory -Path (Join-Path $tmp '1.0.0.1') -Force | Out-Null
+        try {
+            @(Get-StaleAppVersionDirs -Root $tmp).Count | Should -Be 0
+        } finally { Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    It 'Invoke-StaleAppVersionCleanup -WhatIf removes nothing' {
+        $tmp = Join-Path $env:TEMP ('versionsw_' + (New-Guid).ToString('N'))
+        New-Item -ItemType Directory -Path (Join-Path $tmp '1.0.0.1') -Force | Out-Null
+        New-Item -ItemType Directory -Path (Join-Path $tmp '2.0.0.1') -Force | Out-Null
+        try {
+            $r = Invoke-StaleAppVersionCleanup -Root $tmp -WhatIf
+            $r.removed | Should -Be 0
+            Test-Path -LiteralPath (Join-Path $tmp '1.0.0.1') | Should -BeTrue
+        } finally { Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    It 'Invoke-StaleAppVersionCleanup deletes the older version folder' {
+        $tmp = Join-Path $env:TEMP ('versionsd_' + (New-Guid).ToString('N'))
+        New-Item -ItemType Directory -Path (Join-Path $tmp '1.0.0.1') -Force | Out-Null
+        New-Item -ItemType Directory -Path (Join-Path $tmp '2.0.0.1') -Force | Out-Null
+        try {
+            $r = Invoke-StaleAppVersionCleanup -Root $tmp
+            $r.removed | Should -Be 1
+            Test-Path -LiteralPath (Join-Path $tmp '1.0.0.1') | Should -BeFalse
+            Test-Path -LiteralPath (Join-Path $tmp '2.0.0.1') | Should -BeTrue
+        } finally { Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    It 'Remove-StaleMigrationBackups removes leftover .pcopt-old directories' {
+        $tmp = Join-Path $env:TEMP ('leftover_' + (New-Guid).ToString('N'))
+        New-Item -ItemType Directory -Path $tmp -Force | Out-Null
+        $old = Join-Path $tmp 'SomeApp.pcopt-old'
+        New-Item -ItemType Directory -Path $old -Force | Out-Null
+        Set-Content -Path (Join-Path $old 'a.txt') -Value 'x' -NoNewline
+        try {
+            $r = Remove-StaleMigrationBackups -Roots @($tmp)
+            $r.removed | Should -Be 1
+            Test-Path -LiteralPath $old | Should -BeFalse
+        } finally { Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    It 'Remove-StaleMigrationBackups leaves unrelated directories alone' {
+        $tmp = Join-Path $env:TEMP ('leftover2_' + (New-Guid).ToString('N'))
+        New-Item -ItemType Directory -Path $tmp -Force | Out-Null
+        $keep = Join-Path $tmp 'SomeApp'
+        New-Item -ItemType Directory -Path $keep -Force | Out-Null
+        try {
+            $r = Remove-StaleMigrationBackups -Roots @($tmp)
+            $r.removed | Should -Be 0
+            Test-Path -LiteralPath $keep | Should -BeTrue
+        } finally { Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+}
+
+
+Describe 'Optimize.Core orphan migration copies and migrated Windows components' {
+    BeforeAll {
+        . (Join-Path $PWD.Path 'lib\Optimize.Core.ps1')
+    }
+
+    It 'Get-OrphanMigrationCopies reports copies whose junction is gone' {
+        $tmpRoot = Join-Path $env:TEMP ('orphan_' + (New-Guid).ToString('N'))
+        $copyRoot = Join-Path $tmpRoot 'Program Files Migrated'
+        New-Item -ItemType Directory -Path $copyRoot -Force | Out-Null
+        $copy = Join-Path $copyRoot 'GhostApp'
+        New-Item -ItemType Directory -Path $copy -Force | Out-Null
+        Set-Content -Path (Join-Path $copy 'a.bin') -Value ('G' * 1000000) -NoNewline
+        try {
+            $o = @(Get-OrphanMigrationCopies -TargetDrive $tmpRoot)
+            $o.Count | Should -Be 1
+            $o[0].Name | Should -Be 'GhostApp'
+            $o[0].Kind | Should -Be 'noJunction'
+            $o[0].SizeMB | Should -BeGreaterThan 0
+        } finally { Remove-Item $tmpRoot -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    It 'Get-OrphanMigrationCopies flags a copy that was reinstalled elsewhere' {
+        $tmpRoot = Join-Path $env:TEMP ('orphan2_' + (New-Guid).ToString('N'))
+        $copyRoot = Join-Path $tmpRoot 'Program Files Migrated'
+        New-Item -ItemType Directory -Path $copyRoot -Force | Out-Null
+        $copy = Join-Path $copyRoot 'ReApp'
+        New-Item -ItemType Directory -Path $copy -Force | Out-Null
+        try {
+            $o = @(Get-OrphanMigrationCopies -TargetDrive $tmpRoot)
+            # 没有真实目录在 Program Files 下时不算 duplicate（仍属 noJunction）
+            $o.Count | Should -Be 1
+            $o[0].Kind | Should -Be 'noJunction'
+        } finally { Remove-Item $tmpRoot -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    It 'Get-OrphanMigrationCopies returns nothing for an empty target root' {
+        $tmpRoot = Join-Path $env:TEMP ('orphan3_' + (New-Guid).ToString('N'))
+        New-Item -ItemType Directory -Path (Join-Path $tmpRoot 'Program Files Migrated') -Force | Out-Null
+        try {
+            @(Get-OrphanMigrationCopies -TargetDrive $tmpRoot).Count | Should -Be 0
+        } finally { Remove-Item $tmpRoot -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    It 'Remove-OrphanMigrationCopies -WhatIf removes nothing' {
+        $tmpRoot = Join-Path $env:TEMP ('orphan4_' + (New-Guid).ToString('N'))
+        $copyRoot = Join-Path $tmpRoot 'Program Files Migrated'
+        New-Item -ItemType Directory -Path $copyRoot -Force | Out-Null
+        $copy = Join-Path $copyRoot 'GhostApp'
+        New-Item -ItemType Directory -Path $copy -Force | Out-Null
+        try {
+            $r = Remove-OrphanMigrationCopies -TargetDrive $tmpRoot -WhatIf
+            $r.removed | Should -Be 0
+            Test-Path -LiteralPath $copy | Should -BeTrue
+        } finally { Remove-Item $tmpRoot -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    It 'Get-MigratedWindowsComponents returns an empty list without migrated components' {
+        @(Get-MigratedWindowsComponents -TargetDrive (Join-Path $env:TEMP ('nomig_' + (New-Guid).ToString('N')))).Count | Should -Be 0
+    }
+
+    It 'the protected list covers Windows components that must stay on C' {
+        $names = @(Get-ProtectedProgramDirNames)
+        foreach ($n in 'wsl', 'msbuild', 'windows photo viewer', 'windows mail',
+                       'windows defender', 'windows kits', 'common files', 'dotnet') {
+            $names | Should -Contain $n
+        }
+        # OneDrive 所在的 C:\Program Files\Microsoft 不能整棵保护（那里没有系统组件）
+        $names | Should -Not -Contain 'microsoft'
     }
 }

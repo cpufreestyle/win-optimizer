@@ -5783,6 +5783,7 @@ function Get-MigratablePrograms {
     param([string]$Root1 = "C:\Program Files", [string]$Root2 = "C:\Program Files (x86)")
     $blockedNames = @("windows","programdata","users")
     $results = @()
+    $protectedNames = @(Get-ProtectedProgramDirNames)
     # 进程列表只取一次（此前每个目录都重新 Get-Process，几十个目录时扫描明显变慢）
     $running = @()
     try { $running = @(Get-Process -ErrorAction SilentlyContinue | ForEach-Object { ([string]$_.ProcessName).ToLower() } | Sort-Object -Unique) } catch {}
@@ -5797,6 +5798,13 @@ function Get-MigratablePrograms {
             $name = $d.Name
             $low = $name.ToLower()
             if ($blockedNames -contains $low) { continue }
+            # 系统组件目录（Microsoft / Common Files / dotnet …）迁移会破坏 Edge、
+            # WebView、系统更新与 .NET 应用，必须直接排除
+            if ($protectedNames -contains $low) { continue }
+            # 路径前缀规则同样要生效：'C:\Program Files (x86)\Microsoft' 这类共享目录
+            # 名字未必在保护名单里，但迁移它一样会毁掉 Edge / 系统更新
+            $guard = Test-ProtectedProgramPath -Path $d.FullName
+            if ($guard.protected) { continue }
             # 迁移/还原过程中的临时目录（改名备份、还原暂存）不是程序，不列出
             if ($low -match '\.pcopt-(old|restore)$') { continue }
             # 跳过当前正在运行的程序目录（进程名匹配）
@@ -5817,6 +5825,164 @@ function Get-MigratablePrograms {
         }
     }
     return @($results | Sort-Object SizeMB -Descending)
+}
+
+# ============================================================
+#  绝不能迁移到其它盘的程序目录（保护名单）
+#
+#  「C 盘程序迁移到 D 盘」用 NTFS 目录联接实现，程序照常运行。
+#  但**系统组件与共享目录不能动**：目录联接会让注册表里的安装路径、
+#  驱动签名校验与更新器全部对不上，轻则应用报错，重则系统更新失败。
+#
+#  实测本机 `C:\Program Files (x86)\Microsoft` 占 17 GB（Edge / EdgeWebView /
+#  Copilot / EdgeUpdate），迁走它等于毁掉浏览器的 WebView 运行时。
+#
+#  判定方式：
+#   1. 目录名精确匹配（忽略大小写）
+#   2. 路径前缀匹配（共享目录）
+# ============================================================
+function Get-ProtectedProgramDirNames {
+    return @(
+        # Windows 组件与共享目录
+        'common files', 'windows kits', 'microsoft sdks',
+        'reference assemblies', 'microsoft.net', 'windows nt', 'windows powershell',
+        'windows photo viewer', 'windows media player', 'windows mail',
+        'windows sidebar', 'windows defender', 'windows defender advanced threat protection',
+        'internet explorer', 'hyper-v', 'windowsapps', 'modifiablewindowsapps',
+        # Windows 组件（TrustedInstaller 拥有）：联接搬走后 Windows 更新会出错
+        'wsl', 'msbuild',
+        # 运行时与驱动：装机程序会按注册表路径找驱动，移走会让卸载/修复失败
+        'dotnet', 'intel', 'realtek', 'oplus'
+    )
+}
+
+# 判断某个程序目录是否受保护。返回 @{ protected; reason }
+function Test-ProtectedProgramPath {
+    param([string]$Path)
+    $result = [PSCustomObject]@{ protected = $false; reason = '' }
+    if ([string]::IsNullOrWhiteSpace($Path)) { return $result }
+    $full = ([System.IO.Path]::GetFullPath($Path)).TrimEnd('\').ToLower()
+    # 共享目录（所有应用都可能引用）
+    foreach ($prefix in @('c:\program files\common files', 'c:\program files (x86)\common files',
+                          'c:\program files (x86)\microsoft', 'c:\program files\microsoft\office', 'c:\program files\microsoft\windows defender')) {
+        if ($full -eq $prefix -or $full.StartsWith($prefix + '\')) {
+            $result.protected = $true
+            $result.reason = '系统共享目录，迁移会破坏系统更新与依赖它的应用'
+            return $result
+        }
+    }
+    $leaf = [System.IO.Path]::GetFileName($full)
+    if (@(Get-ProtectedProgramDirNames) -contains $leaf) {
+        $result.protected = $true
+        $result.reason = "系统组件目录（$leaf），迁移会破坏系统或驱动"
+    }
+    return $result
+}
+
+# ============================================================
+#  自更新应用的旧版本目录（EdgeCore 等）
+#
+#  Chromium 内核浏览器会把每个补丁版本各存一份：
+#  `C:\Program Files (x86)\Microsoft\EdgeCore\159.0.4402.13 / .43 / .49 / 160.0.4443.8 / Optimized`
+#  本机实测 3 个 159.x 各占约 972 MB —— 其中两个早于最高版本，属可回收的旧副本。
+#
+#  规则（保守）：
+#   1. 只认形如 `数字.数字.数字.数字` 的版本目录；
+#   2. 保留版本号最高的那一个；
+#   3. `Optimized` 这类非版本名目录一律保留（它是当前版本的优化副本，且与主版本硬链接）；
+#   4. 其余更旧的版本目录才判定为「可回收」。
+#  删掉后浏览器需要旧版本时会自己重新下载，不会损坏安装。
+# ============================================================
+function Get-StaleAppVersionDirs {
+    param([string]$Root = 'C:\Program Files (x86)\Microsoft\EdgeCore')
+    $result = @()
+    if (-not (Test-Path -LiteralPath $Root)) { return $result }
+    $dirs = @()
+    try { $dirs = @(Get-ChildItem -LiteralPath $Root -Force -Directory -ErrorAction SilentlyContinue) } catch { }
+    $versioned = @()
+    foreach ($d in $dirs) {
+        if ($d.Name -match '^\d+\.\d+\.\d+\.\d+$') { $versioned += $d }
+    }
+    if ($versioned.Count -lt 2) { return $result }
+    $sorted = @($versioned | Sort-Object -Property @{ Expression = {
+        $p = $_.Name -split '\.'
+        [int]$p[0] * 100000000 + [int]$p[1] * 1000000 + [int]$p[2] * 1000 + [int]$p[3]
+    } })
+    $keep = $sorted[-1]
+    foreach ($d in ($sorted | Select-Object -First ($sorted.Count - 1))) {
+        $m = Measure-FolderContent -Path $d.FullName
+        $result += [PSCustomObject]@{
+            name   = $d.Name
+            path   = $d.FullName
+            sizeMB = [math]::Round($m.bytes / 1MB, 1)
+            keep   = $keep.Name
+            reason = ("旧版本目录（当前保留 {0}）" -f $keep.Name)
+        }
+    }
+    return $result
+}
+
+# 清理自更新应用的旧版本目录。返回 @{ ok; removed; freedMB; details; error }
+function Invoke-StaleAppVersionCleanup {
+    param([string]$Root = 'C:\Program Files (x86)\Microsoft\EdgeCore', [switch]$WhatIf)
+    $result = [PSCustomObject]@{
+        ok = $true; removed = 0; freedMB = 0; details = @(); error = $null
+    }
+    $stale = @(Get-StaleAppVersionDirs -Root $Root)
+    if ($stale.Count -eq 0) { return $result }
+    foreach ($s in $stale) {
+        if ($WhatIf) {
+            $result.details += [PSCustomObject]@{ name = $s.name; path = $s.path; sizeMB = $s.sizeMB; removed = $false }
+            continue
+        }
+        try {
+            cmd /c "rmdir /s /q `"$($s.path)`"" 2>&1 | Out-Null
+            if (Test-Path -LiteralPath $s.path) {
+                $result.details += [PSCustomObject]@{ name = $s.name; path = $s.path; sizeMB = $s.sizeMB; removed = $false; reason = '未能删除（可能被占用）' }
+                continue
+            }
+            $result.removed++
+            $result.freedMB += [double]$s.sizeMB
+            $result.details += [PSCustomObject]@{ name = $s.name; path = $s.path; sizeMB = $s.sizeMB; removed = $true }
+            Write-OptLog ("[清理] 已删除旧版本目录 {0}（{1} MB）" -f $s.name, $s.sizeMB) 'SUCCESS'
+        } catch {
+            $result.details += [PSCustomObject]@{ name = $s.name; path = $s.path; sizeMB = $s.sizeMB; removed = $false; reason = $_.Exception.Message }
+        }
+    }
+    return $result
+}
+
+# ============================================================
+#  清理迁移残留：上次「C 盘程序迁移」改名后没删干净的 `*.pcopt-old` 目录
+#
+#  迁移流程是「改名成 .pcopt-old → 建联接 → rmdir /s /q 旧目录」。
+#  最后那步遇到被占用的文件就会失败并留下残留（白占一份空间）。
+#  这里做一次兜底扫描，把确定没人占用的残留清掉。
+# ============================================================
+function Remove-StaleMigrationBackups {
+    param([string[]]$Roots = @('C:\Program Files', 'C:\Program Files (x86)'), [switch]$WhatIf)
+    $result = [PSCustomObject]@{ ok = $true; removed = 0; freedMB = 0; details = @(); error = $null }
+    foreach ($root in $Roots) {
+        if (-not (Test-Path -LiteralPath $root)) { continue }
+        $dirs = @()
+        try { $dirs = @(Get-ChildItem -LiteralPath $root -Force -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '\.pcopt-(old|restore)$' }) } catch { }
+        foreach ($d in $dirs) {
+            $m = Measure-FolderContent -Path $d.FullName
+            if ($WhatIf) {
+                $result.details += [PSCustomObject]@{ path = $d.FullName; sizeMB = [math]::Round($m.bytes / 1MB, 1); removed = $false }
+                continue
+            }
+            try {
+                cmd /c "rmdir /s /q `"$($d.FullName)`"" 2>&1 | Out-Null
+                if (Test-Path -LiteralPath $d.FullName) { continue }
+                $result.removed++
+                $result.freedMB += [math]::Round($m.bytes / 1MB, 1)
+                $result.details += [PSCustomObject]@{ path = $d.FullName; sizeMB = [math]::Round($m.bytes / 1MB, 1); removed = $true }
+                Write-OptLog ("[迁移] 已清理迁移残留 {0}" -f $d.FullName) 'SUCCESS'
+            } catch { }
+        }
+    }
+    return $result
 }
 
 # 迁移失败回滚用：删除目标盘上的半成品副本。
@@ -5868,6 +6034,14 @@ function Move-ProgramToDrive {
         $result.reason = "系统关键目录，拒绝迁移"
         return $result
         }
+    }
+    # 系统组件 / 共享目录拒绝迁移（Edge、WebView、dotnet、Common Files …）
+    # 目录联接会让注册表安装路径与更新器对不上，迁走等于破坏系统。
+    $guard = Test-ProtectedProgramPath -Path $SourcePath
+    if ($guard.protected) {
+        $result.skipped = $true
+        $result.reason = $guard.reason
+        return $result
     }
     # 拒绝正在运行的程序目录
     $dirNameLower = [System.IO.Path]::GetFileName($SourcePath).ToLower()
@@ -5969,6 +6143,147 @@ function Move-ProgramToDrive {
 #  Restore-MigratedProgram：删除 C 盘目录联接，把 D 盘副本拷回 C 盘原路径，
 #  还原到迁移前的状态。
 # ============================================================
+# ============================================================
+#  迁移孤儿副本：目标盘上有副本、但 C 盘原路径已经不是它的联接
+#
+#  实测本机 `D:\Program Files Migrated` 下有 3.6 GB 白占空间的孤儿：
+#    Microsoft Visual Studio  3,018 MB（原型已被卸载/还原，原路径不存在）
+#    Google                     604 MB（Chrome 后来又装回了 C 盘）
+#    Samsung                     12 MB
+#  这些副本没有任何联接指向，纯占空间，可安全删除。
+#
+#  判定：副本目录存在，且 C:\Program Files\[名称] 与 C:\Program Files (x86)\[名称]
+#        都不是指向该副本的联接 → 孤儿。
+# ============================================================
+# ============================================================
+#  迁移副本体检：孤儿副本（白占空间）
+#
+#  实测本机 `D:\Program Files Migrated` 下 3.6 GB 是白占空间的：
+#    Microsoft Visual Studio  3,018 MB
+#    Google                     604 MB
+#    Samsung                     12 MB
+#  原因：当初它们在 **C:\Program Files (x86)** 下被迁移（联接建在那里），
+#  后来程序又被装到了 64 位路径 `C:\Program Files\...`，
+#  于是 (x86) 下的联接变成「没人用的旧入口」，D 盘副本也再无用处。
+#
+#  两类判定：
+#    noJunction  —— 没有任何联接指向它（纯孤儿）
+#    duplicate   —— 另一个 Program Files 下存在**同名真实目录**（用户重装过，
+#                   联接指向的副本已不再被使用）
+#
+#  清理时先删掉失效的联接（rmdir 不带 /s，只删联接本身，不动目标），
+#  再删 D 盘副本。
+# ============================================================
+function Get-OrphanMigrationCopies {
+    param([string]$TargetDrive = 'D:')
+    $result = @()
+    $targetRoot = Join-Path $TargetDrive 'Program Files Migrated'
+    if (-not (Test-Path -LiteralPath $targetRoot -PathType Container)) { return $result }
+    $dirs = @()
+    try { $dirs = @(Get-ChildItem -LiteralPath $targetRoot -Force -Directory -ErrorAction SilentlyContinue) } catch { return $result }
+    foreach ($d in $dirs) {
+        $kind = ''
+        $staleJunction = ''
+        foreach ($root in @('C:\Program Files', 'C:\Program Files (x86)')) {
+            $cand = Join-Path $root $d.Name
+            if (-not (Test-Path -LiteralPath $cand -PathType Container)) { continue }
+            $item = $null
+            try { $item = Get-Item -LiteralPath $cand -Force } catch { continue }
+            if (-not ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
+                # 这里是真实目录：说明程序已装在这个位置
+                if (-not $kind) { $kind = 'duplicate'; $staleJunction = '' }
+                continue
+            }
+            $target = ''
+            try { $target = [string]$item.Target } catch { }
+            if ($target -and $target.TrimEnd('\').ToLower() -eq $d.FullName.TrimEnd('\').ToLower()) {
+                # 这就是指向该副本的联接
+                $other = if ($root -like '*Program Files (x86)*') { 'C:\Program Files' } else { 'C:\Program Files (x86)' }
+                $otherPath = Join-Path $other $d.Name
+                if (Test-Path -LiteralPath $otherPath -PathType Container) {
+                    $otherItem = $null
+                    try { $otherItem = Get-Item -LiteralPath $otherPath -Force } catch { }
+                    if ($otherItem -and -not ($otherItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
+                        # 另一侧是真实目录 → 程序已重装，这个联接是废弃的
+                        $kind = 'duplicate'
+                        $staleJunction = $cand
+                        continue
+                    }
+                }
+                $kind = 'linked'
+            }
+        }
+        if ($kind -eq 'linked') { continue }
+        $m = Measure-FolderContent -Path $d.FullName
+        $result += [PSCustomObject]@{
+            Name         = $d.Name
+            Path         = $d.FullName
+            Kind         = $(if ($kind) { $kind } else { 'noJunction' })
+            StaleJunction = $staleJunction
+            SizeMB       = [math]::Round($m.bytes / 1MB, 1)
+            SizeGB       = [math]::Round($m.bytes / 1GB, 2)
+            Reason       = $(if ($kind -eq 'duplicate') { '程序已重装到另一位置，此副本与联接均已失效' } else { 'C 盘原路径已不存在联接，副本白占空间' })
+        }
+    }
+    return @($result | Sort-Object SizeMB -Descending)
+}
+
+# 删除迁移孤儿副本（并清理失效联接）。返回 @{ ok; removed; freedMB; details; error }
+function Remove-OrphanMigrationCopies {
+    param([string]$TargetDrive = 'D:', [switch]$WhatIf)
+    $result = [PSCustomObject]@{ ok = $true; removed = 0; freedMB = 0; details = @(); error = $null }
+    $orphans = @(Get-OrphanMigrationCopies -TargetDrive $TargetDrive)
+    foreach ($o in $orphans) {
+        if ($WhatIf) {
+            $result.details += [PSCustomObject]@{ name = $o.Name; path = $o.Path; kind = $o.Kind; sizeMB = $o.SizeMB; removed = $false }
+            continue
+        }
+        # 安全护栏：只删「Program Files Migrated」目录下的直接子目录
+        try {
+            $full = [System.IO.Path]::GetFullPath($o.Path).TrimEnd('\')
+            $parent = [System.IO.Path]::GetFileName([System.IO.Path]::GetDirectoryName($full))
+            if ($parent -ne 'Program Files Migrated') { continue }
+        } catch { continue }
+        # 先摘掉失效联接：rmdir 不带 /s 只删联接本身，不会动目标内容
+        if ($o.StaleJunction) {
+            try { cmd /c "rmdir `"$($o.StaleJunction)`"" 2>&1 | Out-Null } catch { }
+        }
+        try {
+            cmd /c "rmdir /s /q `"$($o.Path)`"" 2>&1 | Out-Null
+            if (Test-Path -LiteralPath $o.Path) {
+                $result.details += [PSCustomObject]@{ name = $o.Name; path = $o.Path; kind = $o.Kind; sizeMB = $o.SizeMB; removed = $false; reason = '未能删除（可能被占用）' }
+                continue
+            }
+            $result.removed++
+            $result.freedMB += [double]$o.SizeMB
+            $result.details += [PSCustomObject]@{ name = $o.Name; path = $o.Path; kind = $o.Kind; sizeMB = $o.SizeMB; removed = $true }
+            Write-OptLog ("[迁移] 已删除失效副本 {0}（{1} MB，{2}）" -f $o.Name, $o.SizeMB, $o.Kind) 'SUCCESS'
+        } catch {
+            $result.details += [PSCustomObject]@{ name = $o.Name; path = $o.Path; kind = $o.Kind; sizeMB = $o.SizeMB; removed = $false; reason = $_.Exception.Message }
+        }
+    }
+    return $result
+}
+
+function Get-MigratedWindowsComponents {
+    param([string]$TargetDrive = 'D:')
+    $result = @()
+    $protected = @(Get-ProtectedProgramDirNames)
+    $migrated = @(Get-MigratedPrograms -TargetDrive $TargetDrive)
+    foreach ($m in $migrated) {
+        if (-not $m.IsJunction -or -not $m.Junction) { continue }
+        $leaf = [System.IO.Path]::GetFileName($m.Junction)
+        if ($protected -notcontains $leaf.ToLower()) { continue }
+        $result += [PSCustomObject]@{
+            Name   = $m.Name
+            Junction = $m.Junction
+            SizeMB = $m.SizeMB
+            Reason = 'Windows 组件被搬到其它盘，Windows 更新可能出错，建议还原回 C 盘'
+        }
+    }
+    return $result
+}
+
 function Get-MigratedPrograms {
     param([string]$TargetDrive = "D:")
     $targetRoot = Join-Path $TargetDrive "Program Files Migrated"

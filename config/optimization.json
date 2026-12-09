@@ -1,5 +1,5 @@
 {
-  "version": "3.11.19",
+  "version": "3.11.20",
     "description": "老电脑优化配置文件",
     "services": {
         "safe_to_disable": [
@@ -152,6 +152,9 @@
         { "key": "doubaoupd",     "group": "应用缓存",      "name": "豆包更新包",                     "path": "%LOCALAPPDATA%\\Doubao\\User Data\\update",             "web": true },
         { "key": "doubaocache",   "group": "应用缓存",      "name": "豆包网页缓存",                    "path": "%LOCALAPPDATA%\\Doubao\\User Data\\Default\\*Cache*",   "web": true },
         { "key": "ssbzwyupgrade", "group": "应用缓存",      "name": "应用宝升级包",                    "path": "%APPDATA%\\Tencent\\ssbzwy\\upgrade",                   "web": true },
-        { "key": "ssbzwylog",     "group": "应用缓存",      "name": "应用宝日志",                     "path": "%APPDATA%\\Tencent\\ssbzwy\\Log",                       "web": true }
+        { "key": "ssbzwylog",     "group": "应用缓存",      "name": "应用宝日志",                     "path": "%APPDATA%\\Tencent\\ssbzwy\\Log",                       "web": true },
+        { "key": "edgeupdl",  "group": "安装缓存",      "name": "Edge 更新下载包",          "path": "%ProgramFiles(x86)%\\Microsoft\\EdgeUpdate\\Download",        "web": true },
+        { "key": "edgeinst",  "group": "安装缓存",      "name": "Edge 更新安装暂存",         "path": "%ProgramFiles(x86)%\\Microsoft\\EdgeUpdate\\Install",         "web": true },
+        { "key": "samscrx",   "group": "安装缓存",      "name": "三星浏览器扩展缓存",           "path": "%ProgramFiles%\\Samsung\\Internet\\SamsungBrowserUpdater\\crx_cache", "web": true }
     ]
 }

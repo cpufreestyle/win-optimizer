@@ -85,7 +85,8 @@
     $chkTop = $listBottom + 14
     $agedTop = $chkTop + $chkH + 8
     $deepTop = $agedTop + $chkH + 8
-    $btnTop = $deepTop + $chkH + 16
+    $staleTop = $deepTop + $chkH + 8
+    $btnTop = $staleTop + $chkH + 16
     $lblTop = $btnTop + $btnH + 12
 
     $script:ChkRecycle = New-Object System.Windows.Forms.CheckBox
@@ -168,6 +169,17 @@
         if (-not $script:ChkComponentStore.Checked) { $script:ChkResetBase.Checked = $false }
     })
     $page.Controls.Add($script:ChkResetBase)
+
+    # 旧版本目录：Edge / Chromium 内核浏览器每个补丁版本各存一份，旧的可以回收
+    $script:ChkStaleVersion = New-Object System.Windows.Forms.CheckBox
+    $script:ChkStaleVersion.Location = New-Object System.Drawing.Point(20, $staleTop)
+    $script:ChkStaleVersion.Size = New-Object System.Drawing.Size(420, $chkH)
+    $script:ChkStaleVersion.Text = "清理自更新应用的旧版本目录（Edge 等，保留最新版本）"
+    $script:ChkStaleVersion.Checked = $false
+    $script:ChkStaleVersion.Font = $Fonts.Body
+    $script:ChkStaleVersion.ForeColor = $Theme.TextMain
+    $script:ChkStaleVersion.BackColor = $Theme.BgDark
+    $page.Controls.Add($script:ChkStaleVersion)
 
     # 执行按钮
     $script:BtnClean = New-Button "开始清理" 20 $btnTop 200 $btnH $Theme.Success 11
@@ -358,6 +370,51 @@
                 $deepNote = "`n深度清理失败：$($deepResult.error)"
                 Write-Log "[清理] 深度清理失败：$($deepResult.error)" "ERROR"
             }
+        }
+
+        # 旧版本目录：Edge / Chromium 内核浏览器每个补丁版本各存一份
+        if ($script:ChkStaleVersion -and $script:ChkStaleVersion.Checked) {
+            $staleRoots = @(
+                'C:\Program Files (x86)\Microsoft\EdgeCore',
+                'C:\Program Files\Google\Chrome'
+            )
+            $staleFreed = 0.0
+            foreach ($sr in $staleRoots) {
+                $srRes = Invoke-StaleAppVersionCleanup -Root $sr
+                if ($srRes -and $srRes.removed -gt 0) {
+                    $staleFreed += [double]$srRes.freedMB
+                    $names = @($srRes.details | Where-Object { $_.removed } | ForEach-Object { $_.name })
+                    Write-Log ("[清理] 已删除旧版本目录 {0}（{1} MB）" -f ($names -join '、'), $srRes.freedMB) "SUCCESS"
+                }
+            }
+            if ($staleFreed -gt 0) {
+                $totalFreed += $staleFreed * 1MB
+                $deepNote += "`n旧版本目录：释放 $([math]::Round($staleFreed/1024, 2)) GB"
+            }
+        }
+
+        # 迁移孤儿副本：程序已重装到别处，D 盘旧副本白占空间
+        $orphans = @(Get-OrphanMigrationCopies)
+        if ($orphans.Count -gt 0) {
+            $orphanNames = @($orphans | ForEach-Object { "$($_.Name) ($([math]::Round($_.SizeMB/1024,2)) GB)" })
+            $yes = [System.Windows.Forms.MessageBox]::Show(
+                ("D 盘发现已失效的迁移副本，白占约 {0} GB：`n{1}`n`n删除后对应程序不受影响（程序已装在别处）。确定删除吗？" -f [math]::Round((($orphans | Measure-Object -Property SizeMB -Sum).Sum) / 1024, 2), ($orphanNames -join '、')),
+                "清理失效迁移副本", [System.Windows.Forms.MessageBoxButtons]::YesNo, [System.Windows.Forms.MessageBoxIcon]::Question)
+            if ($yes -eq [System.Windows.Forms.DialogResult]::Yes) {
+                $del = Remove-OrphanMigrationCopies
+                if ($del -and $del.removed -gt 0) {
+                    $totalFreed += [double]($del.freedMB * 1MB)
+                    $deepNote += "`n失效迁移副本：释放 $([math]::Round($del.freedMB/1024, 2)) GB"
+                    Write-Log ("[迁移] 已清理失效副本 {0} 个（{1} MB）" -f $del.removed, $del.freedMB) "SUCCESS"
+                }
+            }
+        }
+
+        # 迁移残留自清：上次「C 盘程序迁移」没删干净的 *.pcopt-old 目录
+        $leftover = Remove-StaleMigrationBackups
+        if ($leftover -and $leftover.removed -gt 0) {
+            $totalFreed += [double]($leftover.freedMB * 1MB)
+            Write-Log ("[清理] 已清理 {0} 个迁移残留目录（{1} MB）" -f $leftover.removed, $leftover.freedMB) "SUCCESS"
         }
 
         $totalMB = [math]::Round($totalFreed / 1MB, 2)

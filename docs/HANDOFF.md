@@ -818,6 +818,67 @@ lib 侧 6 个（默认 simple / 磁盘往返 / 非法值抛错 / 损坏文件降
 - 判断「能不能清」的顺序：先看是不是用户数据（聊天记录 / 文档 / 工作区）→ 再看是不是可再生缓存
   → 最后才看是不是程序本体。
 
+### 3.30 迁移安全加固 + 旧版本/孤儿副本清理（v3.11.20，2026-12-09）
+
+**背景**：用户要求继续处理 `C:\Program Files (x86)`（19.5 GB）。扫描发现的问题比预想的多：
+
+**1. 安全缺陷：系统组件可被迁移（最高优先级）**
+
+原 `Get-MigratablePrograms` / `Move-ProgramToDrive` 只拦 `c:\windows` / `c:\programdata` / `c:\users`，
+**`C:\Program Files (x86)\Microsoft`（本机 17 GB：Edge / EdgeCore / EdgeUpdate / EdgeWebView / Copilot）是可以被迁移的**。
+目录联接会让注册表安装路径与 TrustedInstaller 更新器对不上 —— 迁走等于破坏浏览器的 WebView 运行时与系统更新。
+
+修复：新增 `Get-ProtectedProgramDirNames`（名字精确匹配）+ `Test-ProtectedProgramPath`（路径前缀匹配），
+在**候选列表**与**实际迁移**两处同时设卡。保护范围见 §3.30 表。
+
+**2. 旧版本目录（EdgeCore）**
+
+`C:\Program Files (x86)\Microsoft\EdgeCore` 下 5 个目录共 4.85 GB：
+`159.0.4402.13` / `.43` / `.49` / `160.0.4443.8` / `Optimized`。
+`Optimized` 与 `160.x` 是**硬链接**（删哪个都不省空间），3 个 159.x 是独立副本。
+新增 `Get-StaleAppVersionDirs` / `Invoke-StaleAppVersionCleanup`：只认 `数字.数字.数字.数字` 形式的版本目录，
+保留版本号最高的，其余判为可回收。**真机实测删除 3 个旧版本，回收 2916 MB（2.85 GB）**。
+
+**3. 失效迁移副本（孤儿）**
+
+`D:\Program Files Migrated` 下 622 MB 是白占空间的：`Google` 604 MB、`Samsung` 12 MB、`Windows Photo Viewer` 5 MB、
+`Windows Mail` 0.6 MB、`Microsoft` 0.1 MB、`MSBuild`。
+原因：这些程序当初在 **32 位路径**（`Program Files (x86)`）被迁移，后来又装到了 **64 位路径**（`Program Files`），
+于是 (x86) 下的联接成了废弃入口。
+新增 `Get-OrphanMigrationCopies`（判定 `noJunction` / `duplicate` 两类）+ `Remove-OrphanMigrationCopies`
+（先 `rmdir` 摘掉失效联接 —— 不带 `/s` 只删联接本身，再删 D 盘副本）。
+
+**注意**：`Microsoft Visual Studio` 3 GB **不是孤儿** —— 注册表卸载项显示
+「Visual Studio 生成工具 2019」的 InstallLocation 指向 `C:\Program Files (x86)\Microsoft Visual Studio\2019\BuildTools`，
+VS 确实在用它，联接有效，不能删。
+
+**4. 被迁移的 Windows 组件**
+
+`WSL`（837 MB）、`Windows Photo Viewer`、`Windows Mail`、`MSBuild` 是 Windows 组件（TrustedInstaller 拥有）。
+联接能跑，但这些残留目录**管理员也删不掉**（`拒绝访问`，ACL 不允许），
+且 Windows 更新操作这些路径会因所有者/权限不匹配而出错。
+新增 `Get-MigratedWindowsComponents` 专门列出这类并提示还原。
+
+**保护名单**（`Get-ProtectedProgramDirNames` + 路径前缀）：
+
+| 类别 | 目录 |
+|------|------|
+| 共享目录 | `Common Files`（两个 Program Files 下）、`Microsoft SDKs`、`Reference Assemblies`、`Windows Kits` |
+| 32 位系统组件 | `C:\Program Files (x86)\Microsoft`（Edge / WebView / Copilot / 更新组件） |
+| 64 位系统组件 | `C:\Program Files\Microsoft\Office`、`C:\Program Files\Microsoft\Windows Defender` |
+| Windows 组件 | `Windows Defender`、`Windows NT`、`Windows PowerShell`、`Windows Photo Viewer`、`Windows Media Player`、`Windows Mail`、`Windows Sidebar`、`Internet Explorer`、`Hyper-V`、`WindowsApps`、`WSL`、`MSBuild` |
+| 运行时 / 驱动 | `dotnet`、`Intel`、`Realtek`、`OPLUS` |
+
+**迁移残留自清**：`Remove-StaleMigrationBackups` 扫描 `C:\Program Files*` 下的 `*.pcopt-old` / `*.pcopt-restore`。
+迁移流程是「改名 → 建联接 → `rmdir /s /q` 旧目录」，最后一步遇到被占用文件就会失败并留下残留。
+本机实测 4 个残留共 11.6 MB，全部因 TrustedInstaller ACL 而无法删除（属正常，会被安全跳过）。
+
+**维护提醒**：
+- 判断「能不能迁移」必须**同时**看目录名和路径前缀，只看名字会漏掉 `Program Files (x86)\Microsoft`。
+- 32 位与 64 位 `Program Files` 都要查 —— 程序重装后可能落到另一边，
+  旧的那侧联接就成了废弃入口。
+- `Optimized` 目录与主版本是硬链接，删它省不出空间，判定逻辑要认得它。
+
 ## 4. 三端文件地图（按域）
 
 > 命名约定：CLI = `NN-Name.ps1`，GUI 页面 = `gui/pages/Name.ps1`，WebUI = `NN_name.ps1`。
