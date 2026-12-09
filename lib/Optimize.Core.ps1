@@ -4748,7 +4748,13 @@ function Install-HealthSchedule {
     $schtasksArgs = @('/Create', '/F', '/TN', $TaskName)
     if ($isAdmin) { $schtasksArgs += @('/SC', 'DAILY', '/ST', $Time) }
     else          { $schtasksArgs += @('/SC', 'ONLOGON') }
-    $schtasksArgs += @('/TR', ('powershell -NoProfile -ExecutionPolicy Bypass -File "{0}"' -f $HealthScript))
+    # 计划任务里优先用 PowerShell 7（启动更快）；没有 PS7 的老电脑回退 5.1
+    $healthPs = 'powershell'
+    try {
+        $pwshPath = (Get-Command pwsh.exe -ErrorAction SilentlyContinue)
+        if ($pwshPath -and $pwshPath.Source) { $healthPs = $pwshPath.Source }
+    } catch { }
+    $schtasksArgs += @('/TR', ('{0} -NoProfile -ExecutionPolicy Bypass -File "{1}"' -f $healthPs, $HealthScript))
     try {
         $out = & schtasks.exe @schtasksArgs 2>&1
         if ($LASTEXITCODE -ne 0) {
@@ -6105,8 +6111,15 @@ function Move-ProgramToDrive {
             # 区分权限不足与文件占用：两者都表现为「无法重命名」，但处置方式完全不同
             $inner = $_.Exception
             while ($inner.InnerException) { $inner = $inner.InnerException }
-            if ($inner -is [System.UnauthorizedAccessException]) {
-                $result.reason = "需要管理员权限：无法重命名 $SourcePath（请以管理员身份运行）"
+            # 「访问被拒绝」(0x80070005) 与「文件被占用」(0x80070020) 的处置完全不同：
+            #   前者 = 目录 ACL 限制，或程序仍在运行导致映像被映射（管理员也可能改不动）；
+            #   后者 = 纯文件占用，退出程序即可。
+            # 之前一律报「文件被占用」，会让用户反复退出程序却依然失败。
+            $isAccessDenied = ($inner -is [System.UnauthorizedAccessException]) -or
+                              ($inner.HResult -eq 0x80070005) -or
+                              ($inner.Message -match '拒绝访问|访问被拒绝')
+            if ($isAccessDenied) {
+                $result.reason = "无法重命名 ${SourcePath}：目录被占用或权限受限（错误 0x{0:X8}）。请先完全退出该程序（含后台托盘与自动启动的服务）后重试。" -f $inner.HResult
             } else {
                 $result.error = "原目录有文件被占用，未迁移（请先退出该程序再试）：$($inner.Message)"
             }
@@ -6204,9 +6217,11 @@ function Get-OrphanMigrationCopies {
                     $otherItem = $null
                     try { $otherItem = Get-Item -LiteralPath $otherPath -Force } catch { }
                     if ($otherItem -and -not ($otherItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
-                        # 另一侧是真实目录 → 程序已重装，这个联接是废弃的
+                        # 另一侧是真实目录：可能是「32 位与 64 位同名不同程序」，
+                        # 不能据此断定这个联接已失效（它可能正在被使用！）。
+                        # 只标记为需人工复核，绝不把它当 staleJunction 去删。
                         $kind = 'duplicate'
-                        $staleJunction = $cand
+                        $staleJunction = ''
                         continue
                     }
                 }
@@ -6219,10 +6234,10 @@ function Get-OrphanMigrationCopies {
             Name         = $d.Name
             Path         = $d.FullName
             Kind         = $(if ($kind) { $kind } else { 'noJunction' })
-            StaleJunction = $staleJunction
+            StaleJunction = ''
             SizeMB       = [math]::Round($m.bytes / 1MB, 1)
             SizeGB       = [math]::Round($m.bytes / 1GB, 2)
-            Reason       = $(if ($kind -eq 'duplicate') { '程序已重装到另一位置，此副本与联接均已失效' } else { 'C 盘原路径已不存在联接，副本白占空间' })
+            Reason       = $(if ($kind -eq 'duplicate') { '两个 Program Files 根下同名：需人工确认哪一份在用，不自动删除' } else { 'C 盘原路径已不存在联接，副本白占空间' })
         }
     }
     return @($result | Sort-Object SizeMB -Descending)
@@ -6230,10 +6245,15 @@ function Get-OrphanMigrationCopies {
 
 # 删除迁移孤儿副本（并清理失效联接）。返回 @{ ok; removed; freedMB; details; error }
 function Remove-OrphanMigrationCopies {
-    param([string]$TargetDrive = 'D:', [switch]$WhatIf)
+    param([string]$TargetDrive = 'D:', [switch]$WhatIf, [switch]$IncludeAmbiguous)
     $result = [PSCustomObject]@{ ok = $true; removed = 0; freedMB = 0; details = @(); error = $null }
     $orphans = @(Get-OrphanMigrationCopies -TargetDrive $TargetDrive)
     foreach ($o in $orphans) {
+        # 'duplicate'（两个 Program Files 根下同名）无法自动判断哪份在用，默认不删
+        if ($o.Kind -ne 'noJunction' -and -not $IncludeAmbiguous) {
+            $result.details += [PSCustomObject]@{ name = $o.Name; path = $o.Path; kind = $o.Kind; sizeMB = $o.SizeMB; removed = $false; reason = $o.Reason }
+            continue
+        }
         if ($WhatIf) {
             $result.details += [PSCustomObject]@{ name = $o.Name; path = $o.Path; kind = $o.Kind; sizeMB = $o.SizeMB; removed = $false }
             continue

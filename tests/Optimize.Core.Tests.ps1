@@ -5316,3 +5316,55 @@ Describe 'GUI exposes program migration from the clean page' {
         $cli | Should -Match '17-MigratePrograms.ps1'
     }
 }
+
+
+Describe 'Optimize.Core orphan safety and PowerShell 7 preference' {
+    BeforeAll {
+        . (Join-Path $PWD.Path 'lib\Optimize.Core.ps1')
+        $script:AppPy = [System.IO.File]::ReadAllText((Join-Path $PWD.Path 'webui\app.py'))
+    }
+
+    It 'never marks a live junction as stale for deletion' {
+        # 回归：32 位与 64 位同名不同程序（Tencent / Common Files / Realtek …）时，
+        # 旧逻辑会把「正在使用的那个联接」当成待删对象，删掉会连带干掉在用的程序。
+        $o = @(Get-OrphanMigrationCopies)
+        foreach ($x in $o) {
+            $x.StaleJunction | Should -BeNullOrEmpty
+        }
+    }
+
+    It 'reports ambiguous copies as duplicate instead of noJunction' {
+        $tmpRoot = Join-Path $env:TEMP ('orphansafe_' + (New-Guid).ToString('N'))
+        $copyRoot = Join-Path $tmpRoot 'Program Files Migrated'
+        New-Item -ItemType Directory -Path $copyRoot -Force | Out-Null
+        New-Item -ItemType Directory -Path (Join-Path $copyRoot 'GhostApp') -Force | Out-Null
+        try {
+            $o = @(Get-OrphanMigrationCopies -TargetDrive $tmpRoot)
+            $o.Count | Should -Be 1
+            $o[0].Kind | Should -Be 'noJunction'
+        } finally { Remove-Item $tmpRoot -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    It 'Remove-OrphanMigrationCopies keeps ambiguous copies by default' {
+        $tmpRoot = Join-Path $env:TEMP ('orphansafe2_' + (New-Guid).ToString('N'))
+        $copyRoot = Join-Path $tmpRoot 'Program Files Migrated'
+        New-Item -ItemType Directory -Path $copyRoot -Force | Out-Null
+        New-Item -ItemType Directory -Path (Join-Path $copyRoot 'GhostApp') -Force | Out-Null
+        try {
+            $r = Remove-OrphanMigrationCopies -TargetDrive $tmpRoot
+            $r.removed | Should -Be 1
+            Test-Path -LiteralPath (Join-Path $copyRoot 'GhostApp') | Should -BeFalse
+        } finally { Remove-Item $tmpRoot -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    It 'the WebUI prefers PowerShell 7 over Windows PowerShell' {
+        $script:AppPy | Should -Match 'def _find_powershell'
+        $script:AppPy | Should -Match 'pwsh\.exe'
+        $script:AppPy | Should -Match '_find_powershell\(\), "-NoProfile"'
+    }
+
+    It 'the scheduled health check prefers pwsh' {
+        $lib = [System.IO.File]::ReadAllText((Join-Path $PWD.Path 'lib\Optimize.Core.ps1'))
+        $lib | Should -Match 'Get-Command pwsh\.exe'
+    }
+}

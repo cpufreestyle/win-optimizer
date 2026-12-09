@@ -7,11 +7,34 @@ import sys
 import json
 import base64
 import subprocess
+import shutil
 import webbrowser
 from flask import Flask, render_template, jsonify, request, Response, stream_with_context
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 PS_DIR = os.path.join(BASE_DIR, "ps")
+
+
+def _find_powershell():
+    global _PS_EXE
+    """定位 PowerShell 解释器：优先 PowerShell 7（pwsh），回退 Windows PowerShell 5.1。
+
+    为什么优先 pwsh：7 启动更快（约 0.3s vs 1.2s）、对 UTF-8 原生支持好，
+    WebUI 每个接口都会起一个 ps 进程，几十次调用下来差别明显。
+    找不到 pwsh 时回退 5.1 —— 目标机器是 7 代 CPU 老电脑，很多没装 PS7。
+    """
+    if _PS_EXE:
+        return _PS_EXE
+    for name in ("pwsh.exe", "pwsh"):
+        found = shutil.which(name)
+        if found:
+            _PS_EXE = found
+            return _PS_EXE
+    _PS_EXE = "powershell.exe"
+    return _PS_EXE
+
+
+_PS_EXE = None
 TEMPLATES = os.path.join(BASE_DIR, "templates")
 STATIC = os.path.join(BASE_DIR, "static")
 
@@ -443,14 +466,14 @@ def _register_mcp_tools(server):
                     return {"ok": False, "error": f"找不到客户端: {script}"}
                 if admin:
                     arg = '-NoProfile -ExecutionPolicy Bypass -File "{0}"'.format(script)
-                    cmd = "Start-Process powershell -ArgumentList '{0}' -Verb RunAs".format(arg)
+                    cmd = "Start-Process {0} -ArgumentList '{1}' -Verb RunAs".format(_find_powershell(), arg)
                     p = subprocess.Popen(
-                        ["powershell.exe", "-NoProfile", "-Command", cmd],
+                        [_find_powershell(), "-NoProfile", "-Command", cmd],
                         creationflags=getattr(subprocess, "DETACHED_PROCESS", 0),
                     )
                 else:
                     p = subprocess.Popen(
-                        ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script],
+                        [_find_powershell(), "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script],
                         creationflags=getattr(subprocess, "DETACHED_PROCESS", 0),
                     )
                 return {"ok": True, "launched": "gui", "admin": admin, "pid": p.pid}
@@ -474,7 +497,7 @@ def run_ps(script_name, *args, timeout=None):
     if timeout is None:
         timeout = LONG_TASK_TIMEOUT if script_name in LONG_TASK_SCRIPTS else DEFAULT_TIMEOUT
     cmd = [
-        "powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
+        _find_powershell(), "-NoProfile", "-ExecutionPolicy", "Bypass",
         "-File", script
     ]
     for a in args:
@@ -519,7 +542,7 @@ def api_stream(script_name):
             args.append(f"-{k}")
             args.append(str(v).lower() if isinstance(v, bool) else str(v))
 
-    cmd = ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script] + args
+    cmd = [_find_powershell(), "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script] + args
 
     def generate():
         try:
