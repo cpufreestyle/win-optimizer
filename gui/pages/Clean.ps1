@@ -405,19 +405,35 @@
             }
         }
 
-        # 迁移孤儿副本：程序已重装到别处，D 盘旧副本白占空间
+        # 迁移孤儿副本：noJunction 可自动删；duplicate 需逐项人工确认
         $orphans = @(Get-OrphanMigrationCopies)
-        if ($orphans.Count -gt 0) {
-            $orphanNames = @($orphans | ForEach-Object { "$($_.Name) ($([math]::Round($_.SizeMB/1024,2)) GB)" })
+        $autoOrphans = @($orphans | Where-Object { $_.Kind -eq 'noJunction' })
+        $manualOrphans = @($orphans | Where-Object { $_.Kind -ne 'noJunction' })
+        if ($autoOrphans.Count -gt 0) {
+            $orphanNames = @($autoOrphans | ForEach-Object { "$($_.Name) ($([math]::Round($_.SizeMB/1024,2)) GB)" })
             $yes = [System.Windows.Forms.MessageBox]::Show(
-                ("D 盘发现已失效的迁移副本，白占约 {0} GB：`n{1}`n`n删除后对应程序不受影响（程序已装在别处）。确定删除吗？" -f [math]::Round((($orphans | Measure-Object -Property SizeMB -Sum).Sum) / 1024, 2), ($orphanNames -join '、')),
+                ("D 盘发现已失效的迁移副本，白占约 {0} GB：`n{1}`n`n删除后对应程序不受影响（程序已装在别处）。确定删除吗？" -f [math]::Round((($autoOrphans | Measure-Object -Property SizeMB -Sum).Sum) / 1024, 2), ($orphanNames -join '、')),
                 "清理失效迁移副本", [System.Windows.Forms.MessageBoxButtons]::YesNo, [System.Windows.Forms.MessageBoxIcon]::Question)
             if ($yes -eq [System.Windows.Forms.DialogResult]::Yes) {
-                $del = Remove-OrphanMigrationCopies
+                $paths = @($autoOrphans | ForEach-Object { $_.Path })
+                $del = Remove-OrphanMigrationCopies -Paths $paths
                 if ($del -and $del.removed -gt 0) {
                     $totalFreed += [double]($del.freedMB * 1MB)
                     $deepNote += "`n失效迁移副本：释放 $([math]::Round($del.freedMB/1024, 2)) GB"
                     Write-Log ("[迁移] 已清理失效副本 {0} 个（{1} MB）" -f $del.removed, $del.freedMB) "SUCCESS"
+                }
+            }
+        }
+        foreach ($item in $manualOrphans) {
+            $q = [System.Windows.Forms.MessageBox]::Show(
+                ("D 盘副本「{0}」占 {1} GB，但 C 盘另一个 Program Files 下存在同名真实目录，无法自动判断哪一份在用。`n`n路径：{2}`n`n只有当你确认该程序已重装到 C 盘、D 盘这份不再使用时，才点「是」删除；不确定请点「否」保留。" -f $item.Name, [math]::Round($item.SizeMB/1024, 2), $item.Path),
+                "需人工确认的迁移副本", [System.Windows.Forms.MessageBoxButtons]::YesNo, [System.Windows.Forms.MessageBoxIcon]::Warning)
+            if ($q -eq [System.Windows.Forms.DialogResult]::Yes) {
+                $del = Remove-OrphanMigrationCopies -Paths @($item.Path)
+                if ($del -and $del.removed -gt 0) {
+                    $totalFreed += [double]($del.freedMB * 1MB)
+                    $deepNote += "`n人工确认副本「$($item.Name)」：释放 $([math]::Round($del.freedMB/1024, 2)) GB"
+                    Write-Log ("[迁移] 人工确认后删除副本 {0}（{1} MB）" -f $item.Name, $item.SizeMB) "SUCCESS"
                 }
             }
         }

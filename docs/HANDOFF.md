@@ -1145,6 +1145,12 @@ v3.10.0（667,648 字节，构建于 PR #26）。`Start.bat` 的 `[E] EXE 程序
 - `Move-ProgramToDrive` 区分 ACCESS_DENIED（0x80070005）与文件占用，报「目录被占用或权限受限」并提示退出后台托盘/服务。
 - 新增 5 个 Pester 用例；真机迁移 Citro Labs 1.2 GB / Google Chrome 575 MB，C 盘空闲 13.1 → 14.71 GB。
 
+### 3.33 迁移副本逐项人工确认（v3.11.23，2026-12-09）
+
+- `Remove-OrphanMigrationCopies` 新增 `-Paths [string[]]`：只删路径精确匹配的副本；无论 `Kind` 是 `noJunction` 还是 `duplicate`，都必须显式列出路径才会删，护栏仍限制在 `Program Files Migrated` 直接子目录。
+- GUI 清理页把孤儿副本拆成两类：`noJunction` 走原有批量确认；`duplicate`（C 盘另一 Program Files 下是真实目录、无法自动判断哪份在用）逐项弹窗说明并询问，点「是」才按 `-Paths` 精确删除该项，点「否」保留。
+- 新增 3 个 Pester 用例（精确路径删除、目录外路径拒绝、GUI 分流断言）；全量 411/411。
+
 ## 7. 待定决策 / 已知未完成
 
 - ~~**CLI 的 CompactOS 默认无条件执行**~~ → **已于 2026-09-18 收口**（见 §3.3）：三端统一为「显式开关、默认关闭」，默认来源 `config` 的 `disk.compact_os_default`。
