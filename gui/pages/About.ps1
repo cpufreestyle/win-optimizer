@@ -77,8 +77,10 @@ Win7 兼容性:
         } else {
             Show-UpdatePrompt -Release $release
         }
-        $this.Enabled = $true
-        $this.Text = "检查更新"
+        if ($script:MainForm -and -not $script:MainForm.IsDisposed) {
+            $this.Enabled = $true
+            $this.Text = "检查更新"
+        }
     })
     $page.Controls.Add($btnCheckUpdate)
 }

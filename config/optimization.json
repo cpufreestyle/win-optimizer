@@ -1,5 +1,6 @@
 {
-  "version": "3.11.23",
+  "version": "3.12.0",
+  "update_repo": "cpufreestyle/win-optimizer",
     "description": "老电脑优化配置文件",
     "services": {
         "safe_to_disable": [

@@ -48,3 +48,4 @@ Desktop.ini
 .workbuddy/
 # 本地智能体临时脚本/截图（.codex- 前缀，仅本地调试用）
 .codex-*
+.box-agent/
