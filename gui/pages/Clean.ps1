@@ -70,6 +70,18 @@
     # 空间占用 TOP：先知道空间被谁吃了，才知道该清什么
     $script:BtnSpaceTop = New-Button "空间占用 TOP" 470 122 130 26 $Theme.Accent 9
     $script:BtnSpaceTop.Add_Click({ Show-DiskSpaceTop })
+    # 程序迁移到 D 盘：入口在「磁盘优化」页底部，从清理页直接跳过去（少一次找入口）
+    $script:BtnGoMigrate = New-Button "程序迁移到 D 盘" 610 122 150 26 $Theme.Accent 9
+    $script:BtnGoMigrate.Add_Click({
+        Switch-ToPage -Key 'Disk'
+        # 切到磁盘页后自动跑一次迁移扫描，列表直接有内容
+        try {
+            if (Get-Command Refresh-MigrationList -ErrorAction SilentlyContinue) { Refresh-MigrationList }
+            elseif ($script:RefreshMigList) { & $script:RefreshMigList }
+        } catch { }
+    })
+    $page.Controls.Add($script:BtnGoMigrate)
+
     $page.Controls.Add($script:BtnSpaceTop)
 
     # 先用占位文本建列表（体积统计要遍历目录，放到界面显示后再算，避免拖慢启动）

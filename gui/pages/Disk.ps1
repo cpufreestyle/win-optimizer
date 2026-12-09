@@ -1,4 +1,9 @@
-﻿function Build-DiskPage {
+﻿# 刷新磁盘页的迁移列表（跨页调用入口：清理页的「程序迁移到 D 盘」按钮）
+function Refresh-MigrationList {
+    if ($script:RefreshMigList) { & $script:RefreshMigList }
+}
+
+function Build-DiskPage {
     $page = $script:Pages["Disk"]
     $page.Controls.Clear()
 
@@ -129,7 +134,7 @@
     # ==================== C 盘程序迁移到 D 盘 ====================
     # 上方「开始优化」按钮高 44，标题必须落在按钮底边之下（此前只 +20，标题压住按钮）
     $yDisk += 64
-    $script:lblMigTitle = New-Label "C 盘程序迁移到 D 盘" 20 $yDisk 760 24 $Fonts.Sub $Theme.Accent
+    $script:lblMigTitle = New-Label "程序迁移到 D 盘（把 C 盘的大程序搬到 D 盘，原路径照常可用）" 20 $yDisk 760 24 $Fonts.Sub $Theme.Accent
     $page.Controls.Add($script:lblMigTitle)
     $yDisk += 26
     $script:lblMigDesc = New-Label "扫描 C:\Program Files* 下的大型程序，复制到 D 盘并在原位建立目录联接；原路径继续有效、注册表无需改动。" 20 $yDisk 760 24 $Fonts.Small $Theme.TextDim

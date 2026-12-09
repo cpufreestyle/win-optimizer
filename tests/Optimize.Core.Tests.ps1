@@ -5279,3 +5279,40 @@ Describe 'Optimize.Core orphan migration copies and migrated Windows components'
         $names | Should -Not -Contain 'microsoft'
     }
 }
+
+
+Describe 'GUI exposes program migration from the clean page' {
+    BeforeAll {
+        $script:CleanPageText = [System.IO.File]::ReadAllText((Join-Path $PWD.Path 'gui\pages\Clean.ps1'))
+        $script:DiskPageText  = [System.IO.File]::ReadAllText((Join-Path $PWD.Path 'gui\pages\Disk.ps1'))
+        $script:GuiMainText   = [System.IO.File]::ReadAllText((Join-Path $PWD.Path 'OptimizeGUI.ps1'))
+    }
+
+    It 'the clean page has a shortcut button to the migration feature' {
+        $script:CleanPageText | Should -Match 'BtnGoMigrate'
+        $script:CleanPageText | Should -Match '程序迁移到 D 盘'
+        $script:CleanPageText | Should -Match "Switch-ToPage -Key 'Disk'"
+    }
+
+    It 'the clean page triggers a migration scan after switching' {
+        $script:CleanPageText | Should -Match 'Refresh-MigrationList'
+    }
+
+    It 'the disk page exposes the migration list and its actions' {
+        $script:DiskPageText | Should -Match 'BtnScanMig'
+        $script:DiskPageText | Should -Match 'BtnMigrate'
+        $script:DiskPageText | Should -Match 'BtnRestore'
+        $script:DiskPageText | Should -Match 'BtnRestoreAll'
+        $script:DiskPageText | Should -Match 'lstMigratable'
+        $script:DiskPageText | Should -Match 'function Refresh-MigrationList'
+    }
+
+    It 'the GUI provides a reusable page switcher' {
+        $script:GuiMainText | Should -Match 'function Switch-ToPage'
+    }
+
+    It 'the CLI still exposes the M menu entry' {
+        $cli = [System.IO.File]::ReadAllText((Join-Path $PWD.Path 'Optimize.ps1'))
+        $cli | Should -Match '17-MigratePrograms.ps1'
+    }
+}
