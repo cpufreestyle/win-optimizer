@@ -903,6 +903,31 @@ VS 确实在用它，联接有效，不能删。
 - 跨页调用页面脚本块（`$script:xxx = { ... }`）时，页面函数必须在**主脚本作用域**可见 ——
   所以 `Refresh-MigrationList` 要定义在 `gui/pages/Disk.ps1` 顶层，而不是塞在 `Build-DiskPage` 内部。
 
+### 3.32 迁移孤儿清理安全加固 + PS7 优先（v3.11.22，2026-12-09）
+
+- `Get-OrphanMigrationCopies` 不再把「两个 Program Files 根下同名」当作待删重复项；`StaleJunction` 强制置空，避免误删正在使用的 Tencent / QQ / 微信联接。
+- `Remove-OrphanMigrationCopies` 新增 `-IncludeAmbiguous`，默认只删 `noJunction`；duplicate 一律跳过（GUI 显示为「需人工确认」）。
+- `webui/app.py` 新增 `_find_powershell()`，`pwsh.exe` 优先、`powershell.exe` 兜底；定时任务健康检查也改用 `Get-Command pwsh.exe` 优先。
+- `Move-ProgramToDrive` 区分 ACCESS_DENIED（0x80070005）与文件占用，报「目录被占用或权限受限」并提示退出后台托盘/服务。
+- 新增 5 个 Pester 用例；真机迁移 Citro Labs 1.2 GB / Google Chrome 575 MB，C 盘空闲 13.1 → 14.71 GB。
+
+### 3.33 迁移副本逐项人工确认（v3.11.23，2026-12-09）
+
+- `Remove-OrphanMigrationCopies` 新增 `-Paths [string[]]`：只删路径精确匹配的副本；无论 `Kind` 是 `noJunction` 还是 `duplicate`，都必须显式列出路径才会删，护栏仍限制在 `Program Files Migrated` 直接子目录。
+- GUI 清理页把孤儿副本拆成两类：`noJunction` 走原有批量确认；`duplicate`（C 盘另一 Program Files 下是真实目录、无法自动判断哪份在用）逐项弹窗说明并询问，点「是」才按 `-Paths` 精确删除该项，点「否」保留。
+- 新增 3 个 Pester 用例（精确路径删除、目录外路径拒绝、GUI 分流断言）；全量 411/411。
+
+### 3.34 项目目录保持原地（v3.11.23，2026-12-09）
+
+**决策**：项目目录**保留在 `D:\workspace\PC-Optimizer-7thGen`，不迁移到任何 `repo` 目录**。
+
+**理由**：
+- 桌面快捷方式（「老电脑优化工具」/「老电脑优化工具-图形界面」）直接指向本目录下的 `Start.bat` 与 `PC-Optimizer.exe`，搬家会让全部快捷方式失效。
+- `D:\Program Files Migrated` 下的迁移副本、注册表 InstallLocation 与计划任务健康检查路径都以当前目录为基准，搬动后需要逐项修。
+- `D:\workspace` 下已有多个兄弟项目（fleet-kit / multimon-manager / freellmapi 等），当前目录与它们同级，符合既有约定。
+
+**维护提醒**：如将来确实要搬家，必须同时处理：1) 重建桌面快捷方式（`New-DesktopShortcuts.ps1`）；2) 迁移副本联接与 `Program Files Migrated` 路径；3) 计划任务里的健康检查脚本路径；4) 重建 EXE（`Build-EXE.ps1`）。
+
 ## 4. 三端文件地图（按域）
 
 > 命名约定：CLI = `NN-Name.ps1`，GUI 页面 = `gui/pages/Name.ps1`，WebUI = `NN_name.ps1`。
@@ -1136,20 +1161,6 @@ v3.10.0（667,648 字节，构建于 PR #26）。`Start.bat` 的 `[E] EXE 程序
 - **提交前自检**：确认改动 `*.ps1` 均带 BOM、语法 0 错误（见 §5.1 的解析校验）。
 
 ---
-
-### 3.32 迁移孤儿清理安全加固 + PS7 优先（v3.11.22，2026-12-09）
-
-- `Get-OrphanMigrationCopies` 不再把「两个 Program Files 根下同名」当作待删重复项；`StaleJunction` 强制置空，避免误删正在使用的 Tencent / QQ / 微信联接。
-- `Remove-OrphanMigrationCopies` 新增 `-IncludeAmbiguous`，默认只删 `noJunction`；duplicate 一律跳过（GUI 显示为「需人工确认」）。
-- `webui/app.py` 新增 `_find_powershell()`，`pwsh.exe` 优先、`powershell.exe` 兜底；定时任务健康检查也改用 `Get-Command pwsh.exe` 优先。
-- `Move-ProgramToDrive` 区分 ACCESS_DENIED（0x80070005）与文件占用，报「目录被占用或权限受限」并提示退出后台托盘/服务。
-- 新增 5 个 Pester 用例；真机迁移 Citro Labs 1.2 GB / Google Chrome 575 MB，C 盘空闲 13.1 → 14.71 GB。
-
-### 3.33 迁移副本逐项人工确认（v3.11.23，2026-12-09）
-
-- `Remove-OrphanMigrationCopies` 新增 `-Paths [string[]]`：只删路径精确匹配的副本；无论 `Kind` 是 `noJunction` 还是 `duplicate`，都必须显式列出路径才会删，护栏仍限制在 `Program Files Migrated` 直接子目录。
-- GUI 清理页把孤儿副本拆成两类：`noJunction` 走原有批量确认；`duplicate`（C 盘另一 Program Files 下是真实目录、无法自动判断哪份在用）逐项弹窗说明并询问，点「是」才按 `-Paths` 精确删除该项，点「否」保留。
-- 新增 3 个 Pester 用例（精确路径删除、目录外路径拒绝、GUI 分流断言）；全量 411/411。
 
 ## 7. 待定决策 / 已知未完成
 
