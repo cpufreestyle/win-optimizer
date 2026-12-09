@@ -152,7 +152,41 @@ if ($deepAnswer -match '^[Yy]') {
     }
 }
 
-# 13. 旧版 Windows 更新文件
+# 13. 自更新应用的旧版本目录（Edge 等，每个补丁版本各存一份）
+foreach ($vroot in @('C:\Program Files (x86)\Microsoft\EdgeCore', 'C:\Program Files\Google\Chrome')) {
+    $stale = Invoke-StaleAppVersionCleanup -Root $vroot
+    if ($stale -and $stale.removed -gt 0) {
+        $script:totalFreed += [double]($stale.freedMB * 1MB)
+        $names = @($stale.details | Where-Object { $_.removed } | ForEach-Object { $_.name })
+        Write-Host ("  [完成] 旧版本目录 {0}：释放 {1} MB" -f ($names -join '、'), $stale.freedMB) -ForegroundColor Green
+    }
+}
+
+# 14. 失效迁移副本（程序已重装到别处，D 盘旧副本白占空间）
+$orphans = @(Get-OrphanMigrationCopies)
+if ($orphans.Count -gt 0) {
+    $orphanMB = [math]::Round((($orphans | Measure-Object -Property SizeMB -Sum).Sum), 1)
+    Write-Host "  [发现] D 盘有已失效的迁移副本，白占 ${orphanMB} MB：" -ForegroundColor Yellow
+    foreach ($o in $orphans) { Write-Host ("    {0}  {1} MB  ({2})" -f $o.Name, $o.SizeMB, $o.Reason) -ForegroundColor Gray }
+    $delAnswer = Read-Host "  删除这些失效副本？对应程序不受影响。(Y=是 / N=否)"
+    if ($delAnswer -match '^[Yy]') {
+        $del = Remove-OrphanMigrationCopies
+        if ($del -and $del.removed -gt 0) {
+            $script:totalFreed += [double]($del.freedMB * 1MB)
+            Write-Host ("  [完成] 已清理失效副本 {0} 个：释放 {1} MB" -f $del.removed, $del.freedMB) -ForegroundColor Green
+        }
+    }
+}
+
+
+# 14. 迁移残留自清（上次「C 盘程序迁移」没删干净的 *.pcopt-old）
+$leftover = Remove-StaleMigrationBackups
+if ($leftover -and $leftover.removed -gt 0) {
+    $script:totalFreed += [double]($leftover.freedMB * 1MB)
+    Write-Host ("  [完成] 清理迁移残留 {0} 个：释放 {1} MB" -f $leftover.removed, $leftover.freedMB) -ForegroundColor Green
+}
+
+# 15. 旧版 Windows 更新文件
 try {
     $oldWin = "C:\Windows.old"
     if (Test-Path $oldWin) {

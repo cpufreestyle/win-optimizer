@@ -29,6 +29,13 @@ if (-not (Test-Path $drive)) {
 Write-Host "  目标盘符：$drive（副本将放在 $drive\Program Files Migrated\）" -ForegroundColor Yellow
 Write-Host ""
 
+# 先清掉上次迁移没删干净的 *.pcopt-old 残留（白占空间）
+$leftover = Remove-StaleMigrationBackups
+if ($leftover -and $leftover.removed -gt 0) {
+    Write-Host ("  [清理] 已清理迁移残留 {0} 个（{1} MB）" -f $leftover.removed, $leftover.freedMB) -ForegroundColor Green
+    Write-Host ""
+}
+
 Write-Host "  正在扫描 C:\Program Files* 可迁移程序..." -ForegroundColor Yellow
 $cands = Get-MigratablePrograms
 if ($cands.Count -eq 0) {

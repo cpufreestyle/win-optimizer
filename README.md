@@ -622,6 +622,43 @@ Compact.exe /CompactOS:never
 
 
 
+### v3.11.20 (2026-12-09)
+
+- **安全修复：「C 盘程序迁移」不再迁移系统组件**
+
+  原实现只拦了 `C:\Windows` / `C:\ProgramData` / `C:\Users`，**`C:\Program Files (x86)\Microsoft`（17 GB，Edge / EdgeWebView / Copilot / EdgeUpdate）是可以被迁移的**。
+  目录联接会让注册表安装路径与 Windows 更新器对不上，迁走等于破坏浏览器的 WebView 运行时与系统更新。
+
+  现在新增保护名单：`Common Files`、`Windows Kits`、`Microsoft SDKs`、`Reference Assemblies`、`dotnet`、
+  `Windows Defender`、`Windows Photo Viewer`、`Windows Mail`、`WSL`、`MSBuild`、驱动目录等，
+  并按**路径前缀**额外保护 `C:\Program Files (x86)\Microsoft`。这些目录既不会出现在可迁移列表里，
+  手动指定路径也会被拒绝并说明原因。
+
+- **新增「清理自更新应用的旧版本目录」**
+
+  Chromium 内核浏览器每个补丁版本各存一份（`EdgeCore\159.0.4402.13 / .43 / .49 / 160.0.4443.8 / Optimized`）。
+  现在只保留版本号最高的那个，删掉更旧的副本（本机实测回收 **2.85 GB**）；
+  `Optimized` 这类非版本名目录一律保留（与主版本硬链接）。浏览器需要旧版本时会自行重新下载。
+
+- **新增「安装缓存」清理组**（本机约 1.59 GB）
+
+  Edge 更新下载包与安装暂存、三星浏览器扩展缓存。
+
+- **新增「失效迁移副本」清理**
+
+  实测本机 `D:\Program Files Migrated` 下有 **622 MB** 白占空间的失效副本
+  （`Google` 604 MB、`Samsung` 12 MB 等）：程序当初在 32 位路径被迁移，后来又装到了 64 位路径，
+  旧联接与副本都没用了。现在能识别这类孤儿并连同失效联接一起清掉。
+
+  同时会提示**被迁移到其它盘的 Windows 组件**（本机：WSL 837 MB、Windows 照片查看器、Windows 邮件）——
+  这些组件由 TrustedInstaller 拥有，联接虽能跑，但 Windows 更新会因权限不匹配而出错，建议还原回 C 盘。
+
+- **迁移残留自清**：上次迁移改名后没删干净的 `*.pcopt-old` 目录会被自动扫描清理。
+
+- **验证**：新增 18 条 Pester 用例；全量 Pester **398 / 398 通过**；PSScriptAnalyzer 0 Error；
+  真机验证：Edge 旧版本清理回收 2.85 GB、可迁移列表已排除全部系统组件、孤儿副本识别正确。
+
+
 ### v3.11.19 (2026-12-08)
 
 - **新增「应用缓存」清理组**，清理目标扩到 **44 项**（本机实测新增项合计可回收 **约 12 GB**）
