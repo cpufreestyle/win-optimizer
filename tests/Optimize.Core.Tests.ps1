@@ -4869,7 +4869,9 @@ Describe 'Optimize.Core program migration to D drive' {
         $paths = @($cands.Path | ForEach-Object { ([System.IO.Path]::GetFullPath($_)).TrimEnd('\').ToLower() })
         foreach ($p in $paths) {
             $p | Should -Not -Match 'common files'
-            $p | Should -Not -Match 'program files \(x86\)\\microsoft'
+            # 只拦 32 位下的 Microsoft 系统目录本身（Edge / WebView / Copilot），
+            # 'Microsoft Visual Studio' 是普通应用目录，允许迁移
+            $p | Should -Not -Match 'program files \(x86\)\\microsoft(\\|$)'
             $p | Should -Not -Match '\\dotnet(\\|$)'
             $p | Should -Not -Match 'windows kits'
             $p | Should -Not -Match 'windows defender'
