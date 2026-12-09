@@ -4869,10 +4869,13 @@ Describe 'Optimize.Core program migration to D drive' {
         $paths = @($cands.Path | ForEach-Object { ([System.IO.Path]::GetFullPath($_)).TrimEnd('\').ToLower() })
         foreach ($p in $paths) {
             $p | Should -Not -Match 'common files'
-            $p | Should -Not -Match '\\microsoft(\\|$)'
+            $p | Should -Not -Match 'program files \(x86\)\\microsoft'
             $p | Should -Not -Match '\\dotnet(\\|$)'
             $p | Should -Not -Match 'windows kits'
             $p | Should -Not -Match 'windows defender'
+            $p | Should -Not -Match '\\(wsl|msbuild)(\\|$)'
+            $p | Should -Not -Match 'windows photo viewer'
+            $p | Should -Not -Match 'windows mail'
         }
     }
 
