@@ -75,3 +75,13 @@ def test_conservative_clean_tools_are_registered():
     result = registered["clean_old"](days=7, items="usertemp", what_if=True)
     assert result.get("ok") is True, result
     assert result.get("olderThanDays") == 7, result
+
+
+
+def test_find_powershell_prefers_pwsh_without_unbound_local():
+    """回归：_find_powershell 内必须 global _PS_EXE，且 shutil 要被 import。"""
+    import shutil
+    assert shutil.which is not None
+    found = app._find_powershell()
+    assert found, found
+    assert found.lower().endswith(("pwsh.exe", "pwsh", "powershell.exe")), found

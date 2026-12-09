@@ -1137,6 +1137,14 @@ v3.10.0（667,648 字节，构建于 PR #26）。`Start.bat` 的 `[E] EXE 程序
 
 ---
 
+### 3.32 迁移孤儿清理安全加固 + PS7 优先（v3.11.22，2026-12-09）
+
+- `Get-OrphanMigrationCopies` 不再把「两个 Program Files 根下同名」当作待删重复项；`StaleJunction` 强制置空，避免误删正在使用的 Tencent / QQ / 微信联接。
+- `Remove-OrphanMigrationCopies` 新增 `-IncludeAmbiguous`，默认只删 `noJunction`；duplicate 一律跳过（GUI 显示为「需人工确认」）。
+- `webui/app.py` 新增 `_find_powershell()`，`pwsh.exe` 优先、`powershell.exe` 兜底；定时任务健康检查也改用 `Get-Command pwsh.exe` 优先。
+- `Move-ProgramToDrive` 区分 ACCESS_DENIED（0x80070005）与文件占用，报「目录被占用或权限受限」并提示退出后台托盘/服务。
+- 新增 5 个 Pester 用例；真机迁移 Citro Labs 1.2 GB / Google Chrome 575 MB，C 盘空闲 13.1 → 14.71 GB。
+
 ## 7. 待定决策 / 已知未完成
 
 - ~~**CLI 的 CompactOS 默认无条件执行**~~ → **已于 2026-09-18 收口**（见 §3.3）：三端统一为「显式开关、默认关闭」，默认来源 `config` 的 `disk.compact_os_default`。
