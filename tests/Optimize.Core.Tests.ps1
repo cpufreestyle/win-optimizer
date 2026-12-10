@@ -4934,7 +4934,11 @@ Describe 'Optimize.Core program migration to D drive' {
 
     It 'Move-ProgramToDrive -WhatIf previews without touching the disk' {
         $cands = Get-MigratablePrograms
-        $target = $cands | Select-Object -First 1
+        # 机器上可能已经存在同名迁移副本（用户真实迁移过），这类候选会被拒绝预演；
+        # 测试要挑一个「目标位置还没有副本」的候选，否则结果依赖本机历史状态。
+        $target = $cands | Where-Object {
+            -not (Test-Path -LiteralPath (Join-Path 'D:\Program Files Migrated' (Split-Path -Leaf $_.Path)))
+        } | Select-Object -First 1
         if ($target) {
             $r = Move-ProgramToDrive -SourcePath $target.Path -TargetDrive 'D:' -WhatIf
             $r.ok | Should -BeTrue
@@ -5397,5 +5401,38 @@ Describe 'Migration orphan copies: per-item confirmation path' {
         $script:CleanText | Should -Match '需人工确认的迁移副本'
         $script:CleanText | Should -Match 'Remove-OrphanMigrationCopies -Paths @\(\$item.Path\)'
         $script:CleanText | Should -Match '不确定请点「否」保留'
+    }
+}
+
+Describe 'Auto update without opening a browser' {
+    BeforeAll {
+        $script:UpdText = [System.IO.File]::ReadAllText((Join-Path $PWD.Path 'gui\UpdateCheck.ps1'))
+        $script:AboutText = [System.IO.File]::ReadAllText((Join-Path $PWD.Path 'gui\pages\About.ps1'))
+    }
+
+    It 'the update prompt makes "yes" the auto-install path' {
+        $script:UpdText | Should -Match '\[是\] 立即下载并安装（无需打开网页）'
+        # 只有「取消」才打开网页；「否」不再跳转
+        $script:UpdText | Should -Match 'DialogResult\]::Cancel'
+        $script:UpdText | Should -Not -Match 'DialogResult\]::No\) \{\s*\r?\n\s*Start-Process \$Release\.html_url'
+    }
+
+    It 'source mode installs the downloaded EXE instead of opening the release page' {
+        $script:UpdText | Should -Match '\$isExeMode'
+        $script:UpdText | Should -Match 'Join-Path \$script:ProjectRoot "PC-Optimizer\.exe"'
+        $script:UpdText | Should -Match 'Copy-Item \$st\.TempExe \$st\.TargetExe -Force'
+        # 源码模式提前 return，不会再走到 Start-Process $Release.html_url
+        $script:UpdText | Should -Not -Match 'if \(\$procName -ne ''PC-Optimizer''\) \{\s*\r?\n\s*Start-Process \$Release\.html_url'
+    }
+
+    It 'the About page exposes a one-click update button' {
+        $script:AboutText | Should -Match '立即更新'
+        $script:AboutText | Should -Match 'Invoke-AppAutoUpdate -Release \$release'
+    }
+
+    It 'the About page keeps its update buttons reachable (no Bottom anchor drift)' {
+        $script:AboutText | Should -Not -Match 'txtAbout\.Anchor.*\[System\.Windows\.Forms\.AnchorStyles\]::Bottom'
+        $script:AboutText | Should -Match 'btnCheckUpdate\.Anchor = \[System\.Windows\.Forms\.AnchorStyles\]::Top -bor \[System\.Windows\.Forms\.AnchorStyles\]::Left'
+        $script:AboutText | Should -Match 'btnAutoUpdate\.Anchor = \[System\.Windows\.Forms\.AnchorStyles\]::Top -bor \[System\.Windows\.Forms\.AnchorStyles\]::Left'
     }
 }

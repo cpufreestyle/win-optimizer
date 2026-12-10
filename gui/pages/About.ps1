@@ -44,7 +44,7 @@ Win7 兼容性:
 
     $txtAbout = New-Object System.Windows.Forms.TextBox
     $txtAbout.Location = New-Object System.Drawing.Point(20, 120)
-    $txtAbout.Size = New-Object System.Drawing.Size(760, 420)
+    $txtAbout.Size = New-Object System.Drawing.Size(760, 300)
     $txtAbout.Text = $aboutText
     $txtAbout.Font = $Fonts.Body
     $txtAbout.ForeColor = $Theme.TextMain
@@ -53,20 +53,23 @@ Win7 兼容性:
     $txtAbout.ReadOnly = $true
     $txtAbout.ScrollBars = [System.Windows.Forms.ScrollBars]::Vertical
     $txtAbout.BorderStyle = [System.Windows.Forms.BorderStyle]::FixedSingle
-    $txtAbout.Anchor = [System.Windows.Forms.AnchorStyles]::Top -bor [System.Windows.Forms.AnchorStyles]::Left -bor [System.Windows.Forms.AnchorStyles]::Right -bor [System.Windows.Forms.AnchorStyles]::Bottom
+    # 只保留 Top|Left|Right：锚定 Bottom 会在 Reposition-PageControls 每次重排时把高度累加
+    # （实测 420 -> 2183px），把下方按钮推到可视区外点不到。高度由固定值决定。
+    $txtAbout.Anchor = [System.Windows.Forms.AnchorStyles]::Top -bor [System.Windows.Forms.AnchorStyles]::Left -bor [System.Windows.Forms.AnchorStyles]::Right
     $page.Controls.Add($txtAbout)
 
     # 检查更新按钮
     $btnCheckUpdate = New-Object System.Windows.Forms.Button
     $btnCheckUpdate.Text = "检查更新"
-    $btnCheckUpdate.Location = New-Object System.Drawing.Point(20, 552)
+    $btnCheckUpdate.Location = New-Object System.Drawing.Point(20, 432)
     $btnCheckUpdate.Size = New-Object System.Drawing.Size(140, 36)
     $btnCheckUpdate.Font = $Fonts.Body
     $btnCheckUpdate.ForeColor = $Theme.ButtonText
     $btnCheckUpdate.BackColor = $Theme.Accent
     $btnCheckUpdate.FlatStyle = [System.Windows.Forms.FlatStyle]::Flat
     $btnCheckUpdate.Cursor = [System.Windows.Forms.Cursors]::Hand
-    $btnCheckUpdate.Anchor = [System.Windows.Forms.AnchorStyles]::Left -bor [System.Windows.Forms.AnchorStyles]::Bottom
+    # 必须带 Top：仅 Left 的控件会被页面 AutoScroll 复位推得逐次下移
+    $btnCheckUpdate.Anchor = [System.Windows.Forms.AnchorStyles]::Top -bor [System.Windows.Forms.AnchorStyles]::Left
     $btnCheckUpdate.Add_Click({
         $this.Enabled = $false
         $this.Text = "检查中..."
@@ -83,4 +86,56 @@ Win7 兼容性:
         }
     })
     $page.Controls.Add($btnCheckUpdate)
+
+    # 立即更新：一键检查 + 自动下载安装（不打开网页）
+    $btnAutoUpdate = New-Object System.Windows.Forms.Button
+    $btnAutoUpdate.Text = "立即更新"
+    $btnAutoUpdate.Location = New-Object System.Drawing.Point(170, 432)
+    $btnAutoUpdate.Size = New-Object System.Drawing.Size(140, 36)
+    $btnAutoUpdate.Font = $Fonts.Body
+    $btnAutoUpdate.ForeColor = $Theme.ButtonText
+    $btnAutoUpdate.BackColor = $Theme.Success
+    $btnAutoUpdate.FlatStyle = [System.Windows.Forms.FlatStyle]::Flat
+    $btnAutoUpdate.Cursor = [System.Windows.Forms.Cursors]::Hand
+    $btnAutoUpdate.Anchor = [System.Windows.Forms.AnchorStyles]::Top -bor [System.Windows.Forms.AnchorStyles]::Left
+    $btnAutoUpdate.Add_Click({
+        $confirm = [System.Windows.Forms.MessageBox]::Show(
+            "将检查最新版本，并在发现新版本时自动下载安装（无需打开网页）。`n`n继续吗？",
+            "立即更新",
+            [System.Windows.Forms.MessageBoxButtons]::YesNo,
+            [System.Windows.Forms.MessageBoxIcon]::Question)
+        if ($confirm -ne [System.Windows.Forms.DialogResult]::Yes) { return }
+
+        $this.Enabled = $false
+        $this.Text = "检查中..."
+        [System.Windows.Forms.Application]::DoEvents()
+        try {
+            $release = Get-GitHubLatestRelease
+            if ($null -eq $release) {
+                [System.Windows.Forms.MessageBox]::Show("无法连接到更新服务器，请检查网络或稍后重试。详情见日志。", "检查失败", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Warning)
+            } else {
+                $latest = ([string]$release.tag_name) -replace '^v', ''
+                $hasUpdate = $false
+                try {
+                    $hasUpdate = ([version]($latest -replace '[^\d.]', '')) -gt ([version]($script:Version -replace '[^\d.]', ''))
+                } catch {
+                    $hasUpdate = ($latest -ne $script:Version)
+                }
+                if ($hasUpdate) {
+                    Invoke-AppAutoUpdate -Release $release
+                } else {
+                    [System.Windows.Forms.MessageBox]::Show("当前已是最新版本 ($($script:Version))。", "立即更新", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Information)
+                }
+            }
+        } catch {
+            Write-Log "立即更新失败: $($_.Exception.Message)" "ERROR"
+            [System.Windows.Forms.MessageBox]::Show("更新失败：$($_.Exception.Message)", "错误", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Error)
+        } finally {
+            if ($script:MainForm -and -not $script:MainForm.IsDisposed) {
+                $this.Enabled = $true
+                $this.Text = "立即更新"
+            }
+        }
+    })
+    $page.Controls.Add($btnAutoUpdate)
 }
