@@ -239,7 +239,7 @@ function Build-DiskPage {
                 $this.Text = ("迁移中 {0}/{1}" -f ($k + 1), $sel.Count)
                 Invoke-UIRefresh
                 try {
-                    $r = Move-ProgramToDrive -SourcePath $c.Path -TargetDrive "D:" -Confirm
+                    $r = Move-ProgramToDrive -SourcePath $c.Path -TargetDrive "D:" -Confirm -ReplaceExisting:$script:ChkReplaceOrphan.Checked
                     if ($r.ok -and $r.moved) {
                         $okCount++
                         $freed += $r.freedMB
@@ -320,6 +320,16 @@ function Build-DiskPage {
 
     # 一键还原：把列表里所有「[已迁移]」项拷回 C 盘（D 盘副本保留，可手动删除）
     $script:BtnRestoreAll = New-Button "全部还原到 C 盘" 20 ([int]($yDisk + 52)) 170 44 $Theme.Warning 10
+    # D 盘同名残留副本（C 盘为普通目录）时，删除旧副本后重新迁移，避免「目标已存在」死循环
+    $script:ChkReplaceOrphan = New-Object System.Windows.Forms.CheckBox
+    $script:ChkReplaceOrphan.Location = New-Object System.Drawing.Point(210, [int]($yDisk + 60))
+    $script:ChkReplaceOrphan.Size = New-Object System.Drawing.Size(420, 28)
+    $script:ChkReplaceOrphan.Text = "D 盘有残留副本时，删除后重试迁移"
+    $script:ChkReplaceOrphan.Checked = $true
+    $script:ChkReplaceOrphan.Font = $Fonts.Body
+    $script:ChkReplaceOrphan.ForeColor = $Theme.TextMain
+    $script:ChkReplaceOrphan.BackColor = $Theme.BgDark
+    $page.Controls.Add($script:ChkReplaceOrphan)
     $script:BtnRestoreAll.Add_Click({
         $migrated = @(Get-MigratedPrograms -TargetDrive "D:" | Where-Object { $_.IsJunction -and $_.Junction })
         if ($migrated.Count -eq 0) {

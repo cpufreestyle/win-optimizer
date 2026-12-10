@@ -47,7 +47,7 @@ function Get-OptConfig {
 function Get-OptVersion {
     $cfg = Get-OptConfig
     if ($cfg -and $cfg.version) { return [string]$cfg.version }
-    return "3.12.1"
+    return "3.12.2"
 }
 
 # 取本机名：优先环境变量 COMPUTERNAME，缺失时回退 .NET MachineName
@@ -6016,7 +6016,9 @@ function Move-ProgramToDrive {
         [string]$SourcePath,
         [string]$TargetDrive = "D:",
         [switch]$WhatIf,
-        [switch]$Confirm
+        [switch]$Confirm,
+        # D 盘已存在同名副本且 C 盘是普通目录（非联接）时，允许先删除旧残留副本再迁移
+        [switch]$ReplaceExisting
     )
     $result = [PSCustomObject]@{
         ok       = $false
@@ -6072,7 +6074,22 @@ function Move-ProgramToDrive {
     $targetRoot = Join-Path $TargetDrive "Program Files Migrated"
     $junctionTarget = Join-Path $targetRoot ([System.IO.Path]::GetFileName($SourcePath))
     if (Test-Path $junctionTarget) {
-        $result.reason = "目标已存在同名迁移项：$junctionTarget"; return $result
+        # C 盘是普通目录 => D 盘那份是旧的残留副本（上次迁移中断/还原失败），不是当前生效的迁移
+        $srcIsJunction = $false
+        try { $srcIsJunction = [bool]((Get-Item -LiteralPath $SourcePath -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) } catch {}
+        if ($ReplaceExisting -and -not $WhatIf -and -not $srcIsJunction) {
+            Remove-MigrationCopy -Path $junctionTarget
+            if (Test-Path $junctionTarget) {
+                $result.error = "删除 D 盘残留副本失败：$junctionTarget"
+                return $result
+            }
+            Write-OptLog ("[迁移] 已删除 D 盘残留副本，继续迁移：{0}" -f $junctionTarget) 'INFO'
+        } elseif ($ReplaceExisting -and $WhatIf -and -not $srcIsJunction) {
+            Write-OptLog ("[迁移] 预演：将先删除 D 盘残留副本 {0}" -f $junctionTarget) 'INFO'
+        } else {
+            $result.reason = "目标已存在同名迁移项：$junctionTarget（若 C 盘是普通目录，说明这是旧残留副本，可勾选「清理残留副本后重试」）"
+            return $result
+        }
     }
     # 计算源目录大小（用于报告释放空间）
     $size = 0
@@ -6120,6 +6137,9 @@ function Move-ProgramToDrive {
                               ($inner.Message -match '拒绝访问|访问被拒绝')
             if ($isAccessDenied) {
                 $result.reason = "无法重命名 ${SourcePath}：目录被占用或权限受限（错误 0x{0:X8}）。请先完全退出该程序（含后台托盘与自动启动的服务）后重试。" -f $inner.HResult
+            } elseif ($inner.Message -match '(?i)being used by another process|正由另一进程使用|另一个程序') {
+                # 例如 OpenSSH 的 sshd 服务：目录本身可读，但内部文件被服务持有
+                $result.reason = "有文件正被程序或服务占用（如 OpenSSH 的 sshd 服务），请先停止该程序/服务后重试：$($inner.Message)"
             } else {
                 $result.error = "原目录有文件被占用，未迁移（请先退出该程序再试）：$($inner.Message)"
             }
