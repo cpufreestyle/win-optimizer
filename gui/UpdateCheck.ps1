@@ -80,14 +80,15 @@ function Show-UpdatePrompt {
                 }
             }
         }
-        $msg = "发现新版本：$($Release.tag_name)`n`n当前版本：$current$sizeInfo`n`n[是] 自动下载并安装更新`n[否] 打开下载页面`n[取消] 稍后再说"
+        $msg = "发现新版本：$($Release.tag_name)`n`n当前版本：$current$sizeInfo`n`n[是] 立即下载并安装（无需打开网页）`n[否] 稍后再说`n[取消] 打开发布页面"
         $r = [System.Windows.Forms.MessageBox]::Show($msg, "发现更新", [System.Windows.Forms.MessageBoxButtons]::YesNoCancel, [System.Windows.Forms.MessageBoxIcon]::Information)
         if ($r -eq [System.Windows.Forms.DialogResult]::Yes) {
             Invoke-AppAutoUpdate -Release $Release
-        } elseif ($r -eq [System.Windows.Forms.DialogResult]::No) {
+        } elseif ($r -eq [System.Windows.Forms.DialogResult]::Cancel) {
+            # 只有用户主动点「取消」才打开网页；默认路径完全不跳浏览器
             Start-Process $Release.html_url
         }
-        # Cancel = 稍后再说，不动作
+        # No = 稍后再说，不动作
     } elseif (-not $QuietWhenLatest) {
         [System.Windows.Forms.MessageBox]::Show("当前已是最新版本 ($current)。", "检查更新", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Information)
     }
@@ -221,12 +222,10 @@ function Get-AppUpdateAssetUrl {
 function Invoke-AppAutoUpdate {
     param([Parameter(Mandatory=$true)]$Release)
 
-    # 仅 EXE 模式支持自替换；源码运行退回打开下载页
+    # EXE 模式：helper 等当前进程退出后自替换；源码模式：直接把新版 EXE 下载到项目目录并启动
+    # 两种模式都不跳转浏览器
     $procName = [System.Diagnostics.Process]::GetCurrentProcess().ProcessName
-    if ($procName -ne 'PC-Optimizer') {
-        Start-Process $Release.html_url
-        return
-    }
+    $isExeMode = ($procName -eq 'PC-Optimizer')
 
     $url = Get-AppUpdateAssetUrl -Release $Release
     if (-not $url) {
@@ -239,7 +238,11 @@ function Invoke-AppAutoUpdate {
     }
 
     $tempExe    = Join-Path $env:TEMP "PC-Optimizer-update-$([guid]::NewGuid().ToString('N')).exe"
-    $targetExe  = [System.Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
+    $targetExe  = if ($isExeMode) {
+        [System.Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
+    } else {
+        Join-Path $script:ProjectRoot "PC-Optimizer.exe"
+    }
     $currentPid = [System.Diagnostics.Process]::GetCurrentProcess().Id
 
     # ---- 进度窗体 ----
@@ -375,6 +378,28 @@ function Invoke-AppAutoUpdate {
     # ---- ShowDialog 返回后处理结果 ----
     $st = $script:_updDL
     if ($st -and $st.Success) {
+        if (-not $isExeMode) {
+            # 源码模式：当前进程不是 EXE，可直接覆盖项目目录里的 PC-Optimizer.exe 并启动
+            try {
+                Copy-Item $st.TempExe $st.TargetExe -Force -ErrorAction Stop
+                Remove-Item $st.TempExe -Force -ErrorAction SilentlyContinue
+                Start-Process $st.TargetExe
+                [System.Windows.Forms.MessageBox]::Show(
+                    "更新已下载并安装到：`n$($st.TargetExe)`n`n新版已启动。",
+                    "更新完成",
+                    [System.Windows.Forms.MessageBoxButtons]::OK,
+                    [System.Windows.Forms.MessageBoxIcon]::Information)
+            } catch {
+                [System.Windows.Forms.MessageBox]::Show(
+                    "下载成功，但写入 $($st.TargetExe) 失败：`n$($_.Exception.Message)`n`n请关闭正在运行的旧版后重试。",
+                    "更新失败",
+                    [System.Windows.Forms.MessageBoxButtons]::OK,
+                    [System.Windows.Forms.MessageBoxIcon]::Error)
+            }
+            $script:_updDL = $null
+            return
+        }
+
         # 写出 helper 脚本到 %TEMP%（单引号 here-string，内容完全字面）
         $helperScript = @'
 param(
