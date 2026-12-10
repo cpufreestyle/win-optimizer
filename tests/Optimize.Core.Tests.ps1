@@ -4947,6 +4947,50 @@ Describe 'Optimize.Core program migration to D drive' {
             $r.reason | Should -Match '预演'
         }
     }
+
+    It 'Move-ProgramToDrive -ReplaceExisting can preview past a leftover copy' {
+        if (-not (Test-Path 'D:') -or -not (Test-Path 'E:')) {
+            Set-ItResult -Skipped -Because 'needs D: and E: drives'
+            return
+        }
+        $name = 'pcopt_orphantest_' + (Get-Random)
+        $src = Join-Path 'D:\' $name
+        $dst = Join-Path 'E:\Program Files Migrated' $name
+        try {
+            New-Item -ItemType Directory -Path $src -Force | Out-Null
+            Set-Content -LiteralPath (Join-Path $src 'a.txt') -Value 'x'
+            New-Item -ItemType Directory -Path $dst -Force | Out-Null
+            Set-Content -LiteralPath (Join-Path $dst 'old.txt') -Value 'old'
+
+            # 未允许替换：拒绝并说明是残留副本
+            $r1 = Move-ProgramToDrive -SourcePath $src -TargetDrive 'E:' -WhatIf
+            $r1.ok | Should -BeFalse
+            $r1.reason | Should -Match '已存在同名迁移项'
+
+            # 允许替换：预演通过，但不得真的删掉副本
+            $r2 = Move-ProgramToDrive -SourcePath $src -TargetDrive 'E:' -WhatIf -ReplaceExisting
+            $r2.ok | Should -BeTrue
+            (Test-Path -LiteralPath (Join-Path $dst 'old.txt')) | Should -BeTrue
+        } finally {
+            if (Test-Path -LiteralPath $src) { [IO.Directory]::Delete($src, $true) }
+            if (Test-Path -LiteralPath $dst) { [IO.Directory]::Delete($dst, $true) }
+        }
+    }
+
+    It 'GUI and CLI expose the leftover-copy retry option' {
+        $disk = [System.IO.File]::ReadAllText((Join-Path $PWD.Path 'gui\pages\Disk.ps1'))
+        $disk | Should -Match 'ChkReplaceOrphan'
+        $disk | Should -Match 'D 盘有残留副本时，删除后重试迁移'
+        $disk | Should -Match 'ReplaceExisting:\$script:ChkReplaceOrphan\.Checked'
+        $cli = [System.IO.File]::ReadAllText((Join-Path $PWD.Path 'scripts\17-MigratePrograms.ps1'))
+        $cli | Should -Match 'ReplaceExisting'
+    }
+
+    It 'the lock message names the owning service case (OpenSSH)' {
+        $lib = [System.IO.File]::ReadAllText((Join-Path $PWD.Path 'lib\Optimize.Core.ps1'))
+        $lib | Should -Match 'sshd'
+        $lib | Should -Match 'being used by another process'
+    }
 }
 
 Describe 'Optimize.Core restore-all migrated programs' {

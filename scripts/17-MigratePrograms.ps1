@@ -98,6 +98,21 @@ if ($indexes.Count -eq 0) {
 Write-Host ""
 Write-Host "  将要迁移以下程序："
 foreach ($i in $indexes) { Write-Host ("    {0}  ({1} MB) -> {2}" -f $cands[$i].Name, $cands[$i].SizeMB, $drive) -ForegroundColor Gray }
+
+# 目标盘已有同名副本（而 C 盘是普通目录）= 上次迁移的残留，询问是否删除后重试
+$orphans = @()
+foreach ($i in $indexes) {
+    $dst = Join-Path (Join-Path $drive 'Program Files Migrated') (Split-Path -Leaf $cands[$i].Path)
+    if (Test-Path -LiteralPath $dst) { $orphans += $cands[$i].Name }
+}
+$replaceExisting = $false
+if ($orphans.Count -gt 0) {
+    Write-Host ""
+    Write-Host ("  检测到 {0} 个目标位置已有旧副本：{1}" -f $orphans.Count, ($orphans -join '、')) -ForegroundColor Yellow
+    $ans = Read-Host "  删除这些残留副本后继续迁移？(Y=是 / N=跳过这些项)"
+    $replaceExisting = ($ans -match '^[Yy]$')
+}
+
 $confirm = Read-Host "  确认迁移？(Y=是 / N=否)"
 if ($confirm -match '^[Yy]$') {
     $totalFreed = 0
@@ -107,7 +122,7 @@ if ($confirm -match '^[Yy]$') {
         $c = $cands[$i]
         Write-Host ""
         Write-Host ("  [{0}] 正在迁移 {1} ..." -f ($moved + $skipped + 1), $c.Name) -ForegroundColor Yellow
-        $r = Move-ProgramToDrive -SourcePath $c.Path -TargetDrive $drive -Confirm
+        $r = Move-ProgramToDrive -SourcePath $c.Path -TargetDrive $drive -Confirm -ReplaceExisting:$replaceExisting
         if ($r.ok -and $r.moved) {
             $totalFreed += $r.freedMB
             $moved++
