@@ -1,5 +1,5 @@
 {
-  "version": "3.11.14",
+  "version": "3.11.16",
     "description": "老电脑优化配置文件",
     "services": {
         "safe_to_disable": [
@@ -114,13 +114,28 @@
         "\\Microsoft\\Windows\\DiskDiagnostic\\Microsoft-Windows-DiskDiagnosticDataCollector"
     ],
     "clean_targets": [
-        { "key": "temp",     "name": "Windows 系统临时文件",     "path": "C:\\Windows\\Temp",                                   "web": true },
-        { "key": "usertemp", "name": "用户临时文件",             "path": "%TEMP%",                                              "web": true },
-        { "key": "prefetch", "name": "预读取文件",               "path": "C:\\Windows\\Prefetch",                               "web": true },
-        { "key": "wsus",     "name": "Windows Update 下载缓存",  "path": "C:\\Windows\\SoftwareDistribution\\Download",         "web": true },
-        { "key": "thumb",    "name": "缩略图缓存",               "path": "%LOCALAPPDATA%\\Microsoft\\Windows\\Explorer",        "web": true },
-        { "key": "wer",      "name": "Windows 错误报告",         "path": "%PROGRAMDATA%\\Microsoft\\Windows\\WER",              "web": true },
-        { "key": "cbs",      "name": "CBS 组件日志",             "path": "C:\\Windows\\Logs\\CBS",                              "web": true },
-        { "key": "delivery", "name": "传递优化缓存",             "path": "C:\\Windows\\SoftwareDistribution\\DeliveryOptimization", "web": true }
+        { "key": "temp",      "name": "Windows 系统临时文件",    "path": "C:\\Windows\\Temp",                                   "web": true, "tier": "safe" },
+        { "key": "usertemp",  "name": "用户临时文件",            "path": "%TEMP%",                                              "web": true, "tier": "safe" },
+        { "key": "prefetch",  "name": "预读取文件",              "path": "C:\\Windows\\Prefetch",                               "web": true, "tier": "safe" },
+        { "key": "wsus",      "name": "Windows Update 下载缓存", "path": "C:\\Windows\\SoftwareDistribution\\Download",         "web": true, "tier": "safe" },
+        { "key": "thumb",     "name": "缩略图缓存",              "path": "%LOCALAPPDATA%\\Microsoft\\Windows\\Explorer",        "web": true, "tier": "safe" },
+        { "key": "wer",       "name": "Windows 错误报告",        "path": "%PROGRAMDATA%\\Microsoft\\Windows\\WER",              "web": true, "tier": "safe" },
+        { "key": "cbs",       "name": "CBS 组件日志",            "path": "C:\\Windows\\Logs\\CBS",                              "web": true, "tier": "safe" },
+        { "key": "delivery",  "name": "传递优化缓存",            "path": "C:\\Windows\\SoftwareDistribution\\DeliveryOptimization", "web": true, "tier": "safe" },
+
+        { "key": "ai_uv",      "name": "uv 缓存 (Python AI 开发)",   "path": "%LOCALAPPDATA%\\uv\\cache",                             "web": false, "tier": "rebuild" },
+        { "key": "ai_uvx",     "name": "uvx 缓存 (临时虚拟环境)",   "path": "%APPDATA%\\uv",                                        "web": false, "tier": "rebuild" },
+        { "key": "ai_npm",     "name": "npm 缓存 (Node AI 工具链)", "path": "%LOCALAPPDATA%\\npm-cache",                             "web": false, "tier": "rebuild" },
+        { "key": "ai_pip",     "name": "pip 缓存 (Python 包下载)",   "path": "%LOCALAPPDATA%\\pip\\Cache",                            "web": false, "tier": "rebuild" },
+        { "key": "ai_cargo",   "name": "Cargo 依赖缓存 (Rust)",      "path": "%USERPROFILE%\\.cargo\\registry",                       "web": false, "tier": "rebuild" },
+        { "key": "ai_conda",   "name": "Conda 包缓存",               "path": "%USERPROFILE%\\miniconda3\\pkgs",                       "web": false, "tier": "rebuild" },
+        { "key": "ai_playwright", "name": "Playwright 浏览器缓存",  "path": "%LOCALAPPDATA%\\ms-playwright",                         "web": false, "tier": "rebuild" },
+        { "key": "ai_hf",      "name": "Hugging Face 模型缓存",      "path": "%USERPROFILE%\\.cache\\huggingface",                    "web": false, "tier": "rebuild" },
+        { "key": "ai_torch",   "name": "PyTorch 权重缓存",           "path": "%USERPROFILE%\\.cache\\torch",                          "web": false, "tier": "rebuild" },
+        { "key": "ai_ollama",  "name": "Ollama 模型库",             "path": "%USERPROFILE%\\.ollama\\models",                       "web": false, "tier": "rebuild" },
+        { "key": "ai_modelscope", "name": "ModelScope 模型缓存",    "path": "%USERPROFILE%\\.cache\\modelscope",                    "web": false, "tier": "rebuild" },
+
+        { "key": "ai_docker",  "name": "Docker 构建缓存",           "path": "%USERPROFILE%\\.docker",                               "web": false, "tier": "manual" },
+        { "key": "ai_nuget",   "name": "NuGet 包缓存 (.NET)",       "path": "%USERPROFILE%\\.nuget\\packages",                      "web": false, "tier": "rebuild" }
     ]
 }

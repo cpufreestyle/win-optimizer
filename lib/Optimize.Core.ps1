@@ -47,7 +47,7 @@ function Get-OptConfig {
 function Get-OptVersion {
     $cfg = Get-OptConfig
     if ($cfg -and $cfg.version) { return [string]$cfg.version }
-    return "3.11.14"
+    return "3.11.16"
 }
 
 # 取本机名：优先环境变量 COMPUTERNAME，缺失时回退 .NET MachineName
@@ -882,7 +882,7 @@ function Close-CleanLockOwners {
 #  路径中的 %VAR% 环境变量在返回前展开。
 # ============================================================
 function Get-CleanTargets {
-    param([switch]$Web)
+    param([switch]$Web, [switch]$All)
     $cfg = Get-OptConfig
     $items = $null
     if ($cfg -and $cfg.clean_targets -and $cfg.clean_targets.Count -gt 0) {
@@ -895,18 +895,104 @@ function Get-CleanTargets {
             @{ key = 'wsus';     name = 'Windows Update 下载缓存'; path = 'C:\Windows\SoftwareDistribution\Download';    web = $true }
             @{ key = 'thumb';    name = '缩略图缓存';           path = '%LOCALAPPDATA%\Microsoft\Windows\Explorer';      web = $true }
             @{ key = 'wer';      name = 'Windows 错误报告';     path = '%PROGRAMDATA%\Microsoft\Windows\WER';            web = $true }
+            @{ key = 'ai_uv';    name = 'uv 缓存 (Python AI 开发)'; path = '%LOCALAPPDATA%\uv\cache';                    web = $false; tier = 'rebuild' }
+            @{ key = 'ai_npm';   name = 'npm 缓存 (Node AI 工具链)'; path = '%LOCALAPPDATA%\npm-cache';                 web = $false; tier = 'rebuild' }
         )
     }
     $list = @()
     foreach ($it in $items) {
         if ($Web -and $it.web -ne $true) { continue }
+        if (-not $All -and -not $Web -and $it.web -ne $true) { continue }
+        # tier: safe=可随时重建，默认勾选；rebuild=清理后需要重新下载依赖，默认不勾选；
+        #       manual=需要用户自行确认的高影响项
+        $tier = if ($it.tier) { [string]$it.tier } else { 'safe' }
         $list += [PSCustomObject]@{
-            key  = $it.key
-            name = $it.name
-            path = [Environment]::ExpandEnvironmentVariables($it.path)
+            key      = $it.key
+            name     = $it.name
+            path     = [Environment]::ExpandEnvironmentVariables($it.path)
+            tier     = $tier
+            web      = ($it.web -eq $true)
+            default  = ($tier -eq 'safe')
         }
     }
     return $list
+}
+
+# ============================================================
+#  AI 开发缓存清理（uv / npm / pip / cargo / conda / playwright / 模型缓存）
+#  优先用各工具自带的清理命令（更安全，能同步元数据）；
+#  工具不在时退回复用通用「删除目录内容」。
+#  返回 @{ ok; deleted; bytes; failed; mode; error }
+# ============================================================
+function Get-ToolCacheCleanCommand {
+    param([string]$Key)
+    switch ($Key) {
+        'ai_uv'      { return @{ exe = 'uv'; args = @('cache', 'clean'); label = 'uv cache clean' } }
+        'ai_uvx'     { return @{ exe = 'uv'; args = @('cache', 'clean'); label = 'uv cache clean' } }
+        'ai_pip'     { return @{ exe = 'python'; args = @('-m', 'pip', 'cache', 'purge'); label = 'pip cache purge' } }
+        'ai_npm'     { return @{ exe = 'npm'; args = @('cache', 'clean', '--force'); label = 'npm cache clean' } }
+        'ai_cargo'   { return @{ exe = 'cargo'; args = @('cache', '--autoclean'); label = 'cargo cache' } }
+        'ai_conda'   { return @{ exe = 'conda'; args = @('clean', '--all', '--yes'); label = 'conda clean' } }
+        default       { return $null }
+    }
+}
+
+function Invoke-AiDevCacheClean {
+    param(
+        [object]$Target,
+        [switch]$WhatIf,
+        [switch]$Confirm
+    )
+    $result = [PSCustomObject]@{
+        ok = $false; deleted = 0; bytes = [double]0; failed = 0
+        mode = 'none'; error = $null; failedPaths = @()
+    }
+    if (-not $Target -or [string]::IsNullOrWhiteSpace($Target.path)) { $result.error = '目标无效'; return $result }
+    if (-not (Test-Path -LiteralPath $Target.path)) { $result.ok = $true; return $result }
+
+    $cmdSpec = Get-ToolCacheCleanCommand -Key $Target.key
+    $useTool = $false
+    if ($cmdSpec) {
+        $resolved = Get-Command $cmdSpec.exe -ErrorAction SilentlyContinue
+        if ($resolved) { $useTool = $true }
+    }
+
+    if ($useTool) {
+        # 工具命令的清理由工具自己完成；此处只统计前后体积差
+        $before = (Get-FolderSize -Path $Target.path)
+        $result.mode = $cmdSpec.label
+        if (-not $WhatIf) {
+            try {
+                $out = & $cmdSpec.exe @($cmdSpec.args) 2>&1 | Out-String
+                if ($LASTEXITCODE -ne 0) {
+                    $result.error = ("{0} 执行失败（退出码 {1}）：{2}" -f $cmdSpec.label, $LASTEXITCODE, ($out.Trim() -split "`n" | Select-Object -First 2 | Out-String).Trim())
+                } else {
+                    $result.ok = $true
+                }
+            } catch {
+                $result.error = ("{0} 执行异常：{1}" -f $cmdSpec.label, $_.Exception.Message)
+            }
+        } else {
+            $result.ok = $true
+        }
+        $after = (Get-FolderSize -Path $Target.path)
+        # [math]::Max(0, [double]大数) 会按 Int32 解析并溢出（>2GB 实测抛错）
+        $freedBytes = [double]$before - [double]$after
+        if ($freedBytes -lt 0) { $freedBytes = 0 }
+        $result.bytes = $freedBytes
+        return $result
+    }
+
+    # 没有可用工具命令：退回到通用清理（删除目录内容，保留目录本身）
+    $result.mode = 'generic'
+    $r = Remove-FolderContent -Path $Target.path -WhatIf:$WhatIf
+    $result.deleted = $r.deleted
+    $result.bytes = $r.bytes
+    $result.failed = $r.failed
+    $result.failedPaths = @($r.failedPaths)
+    $result.error = $r.error
+    $result.ok = (-not $r.error)
+    return $result
 }
 
 # ============================================================
@@ -5410,6 +5496,9 @@ function Get-MigratablePrograms {
     # 进程列表只取一次（此前每个目录都重新 Get-Process，几十个目录时扫描明显变慢）
     $running = @()
     try { $running = @(Get-Process -ErrorAction SilentlyContinue | ForEach-Object { ([string]$_.ProcessName).ToLower() } | Sort-Object -Unique) } catch {}
+    # 进程名匹配的兜底还不够：Microsoft 目录名不等于里面正在运行的 msedgewebview2.exe
+    $runningPaths = @()
+    try { $runningPaths = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.ExecutablePath } | ForEach-Object { $_.ExecutablePath }) } catch {}
     foreach ($root in @($Root1, $Root2)) {
         if (-not (Test-Path $root -PathType Container)) { continue }
         try {
@@ -5425,6 +5514,10 @@ function Get-MigratablePrograms {
             if ($low -match '\.pcopt-(old|restore)$') { continue }
             # 跳过当前正在运行的程序目录（进程名匹配）
             if ($running -contains $low) { continue }
+            # 可执行文件位于该目录内（含子目录）时也跳过：这类目录被系统锁定，无法改名迁移
+            $dirPrefix = $d.FullName.TrimEnd('\') + '\'
+            $busyProc = @($runningPaths | Where-Object { $_.StartsWith($dirPrefix, [StringComparison]::OrdinalIgnoreCase) } | Select-Object -First 1)
+            if ($busyProc.Count -gt 0) { continue }
             # 计算目录大小
             $size = 0
             try {
@@ -5503,6 +5596,18 @@ function Move-ProgramToDrive {
             return $result
         }
     } catch {}
+    # 精确检查：目录内（含子目录）有正在运行的可执行文件时，整个目录被 Windows 锁定
+    try {
+        $srcPrefix = ([System.IO.Path]::GetFullPath($SourcePath)).TrimEnd('\') + '\'
+        $busy = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
+                  Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($srcPrefix, [StringComparison]::OrdinalIgnoreCase) } |
+                  Select-Object -First 1)
+        if ($busy.Count -gt 0) {
+            $result.skipped = $true
+            $result.reason = ("目录内有正在运行的程序（{0}，PID {1}），拒绝迁移，请先退出该程序" -f $busy[0].Name, $busy[0].ProcessId)
+            return $result
+        }
+    } catch {}
     # 目标盘符必须存在
     if (-not (Test-Path $TargetDrive)) {
         $result.reason = "目标盘符 $TargetDrive 不存在"; return $result
@@ -5555,7 +5660,10 @@ function Move-ProgramToDrive {
             # 区分权限不足与文件占用：两者都表现为「无法重命名」，但处置方式完全不同
             $inner = $_.Exception
             while ($inner.InnerException) { $inner = $inner.InnerException }
-            if ($inner -is [System.UnauthorizedAccessException]) {
+            # .NET 在 Windows 上常把拒绝访问包成 IOException，只判断类型会漏掉
+            $denied = ($inner -is [System.UnauthorizedAccessException]) -or
+                      ($inner.Message -match '(?i)access to the path .* is denied|拒绝访问|没有权限')
+            if ($denied) {
                 $result.reason = "需要管理员权限：无法重命名 $SourcePath（请以管理员身份运行）"
             } else {
                 $result.error = "原目录有文件被占用，未迁移（请先退出该程序再试）：$($inner.Message)"

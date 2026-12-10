@@ -1,6 +1,7 @@
 ' PC-Optimizer-7thGen VBS launcher
-' Launch PowerShell GUI directly. Some operations need admin rights and will
-' prompt separately inside the GUI; do not force elevation here.
+' Launch PowerShell GUI directly with admin rights (UAC prompt once at start):
+' migrating programs / creating directory junctions need the Administrators
+' token, and the GUI already self-elevates when started unprivileged.
 
 Set objShell = CreateObject("Shell.Application")
 strDir = CreateObject("Scripting.FileSystemObject").GetParentFolderName(WScript.ScriptFullName)
@@ -23,4 +24,5 @@ If strPs = "" Then strPs = "powershell.exe"
 
 ' Hide the pwsh console window: the GUI is the only window the user should see.
 strArgs = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File " & Chr(34) & strDir & "\OptimizeGUI.ps1" & Chr(34)
-objShell.ShellExecute strPs, strArgs, strDir, "", 0
+' "runas" triggers a single UAC prompt; show option 0 hides the console.
+objShell.ShellExecute strPs, strArgs, strDir, "runas", 0

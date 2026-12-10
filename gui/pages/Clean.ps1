@@ -1,4 +1,19 @@
-﻿function Build-CleanPage {
+﻿# 列表显示文本：按分级加后缀，让用户一眼看出「清掉后要不要重新下载」
+function Get-CleanItemDisplayText {
+    param([object]$Item, [double]$SizeMB)
+    $suffix = switch ($Item.tier) {
+        'rebuild' { '  （需重新下载依赖）' }
+        'manual'  { '  （影响较大，谨慎）' }
+        default   { '' }
+    }
+    # -1 表示不做自动体积统计（AI 开发缓存），避免启动/审计时遍历海量文件
+    if ($SizeMB -lt 0) {
+        return ("{0} — 体积未统计{1}" -f $Item.Name, $suffix)
+    }
+    return ("{0} — {1} MB{2}" -f $Item.Name, $SizeMB, $suffix)
+}
+
+function Build-CleanPage {
     $page = $script:Pages["Clean"]
     $page.Controls.Clear()
 
@@ -17,6 +32,8 @@
     # 用 script 作用域保存变量供事件处理器使用
     # 清理清单与 CLI/WebUI 走同一份数据源（config/optimization.json + lib/Optimize.Core.ps1 回退），
     # 配置增删目标时三端自动生效，不再各自维护硬编码清单。
+    # tier 分级：safe=随时可重建（默认勾选）；rebuild=清掉后要重新下载依赖（默认不勾选）；
+    #           manual=影响较大，需用户自己确认。
     $script:CleanItems = @(Get-CleanTargets -All)
 
     $script:CleanListBox = New-Object System.Windows.Forms.CheckedListBox
@@ -36,7 +53,12 @@
     $script:CleanListBox.IntegralHeight = $false
     # 先用占位文本建列表（体积统计要遍历目录，放到界面显示后再算，避免拖慢启动）
     foreach ($item in $script:CleanItems) {
-        $script:CleanListBox.Items.Add("$($item.Name) — 计算中…", $true) | Out-Null
+        $initialText = if ($item.key -like 'ai_*') {
+            Get-CleanItemDisplayText -Item $item -SizeMB -1
+        } else {
+            "$($item.Name) — 计算中…"
+        }
+        $script:CleanListBox.Items.Add($initialText, [bool]$item.default) | Out-Null
     }
     $page.Controls.Add($script:CleanListBox)
 
@@ -160,7 +182,18 @@
                 Invoke-UIRefresh
                 return (-not $script:CleanCancel)
             }
-            $res = Remove-FolderContent -Path $item.Path -OlderThanDays $ageDays -Tick $tick
+            # AI 开发缓存（uv/npm/pip/cargo/conda 等）走工具自带的清理命令，
+            # 目录被工具进程占用时也能安全回收；普通临时文件仍走通用删除。
+            if ($item.key -like 'ai_*') {
+                $res = Invoke-AiDevCacheClean -Target $item
+                $res = [PSCustomObject]@{
+                    deleted = $res.deleted; bytes = $res.bytes; failed = $res.failed
+                    failedPaths = $res.failedPaths; cancelled = $false; error = $res.error
+                }
+                if ($res.error) { Write-Log "[清理] $($item.Name) 失败：$($res.error)" "WARN" }
+            } else {
+                $res = Remove-FolderContent -Path $item.Path -OlderThanDays $ageDays -Tick $tick
+            }
             $filesDeleted += $res.deleted
             $filesFailed += $res.failed
             $totalFreed += $res.bytes
@@ -278,20 +311,23 @@
     $page.Controls.Add($script:BtnCancelClean)
     $page.Controls.Add($script:LblCleanProgress)
 
-    # 列表显示后再统计各目录体积：启动阶段不再遍历磁盘，避免老机械盘上卡住几秒
-    if ($null -ne $script:CleanSizeTimer) {
-        try { $script:CleanSizeTimer.Stop(); $script:CleanSizeTimer.Dispose() } catch { }
-        $script:CleanSizeTimer = $null
+    # 列表显示后再统计各目录体积：启动阶段不再遍历磁盘，避免老机械盘上卡住几秒。
+    # 离屏渲染 / 布局审计只关心控件排布，不能在这里遍历 GB 级缓存目录，直接跳过。
+    if (-not $script:HeadlessRender) {
+        if ($null -ne $script:CleanSizeTimer) {
+            try { $script:CleanSizeTimer.Stop(); $script:CleanSizeTimer.Dispose() } catch { }
+            $script:CleanSizeTimer = $null
+        }
+        $script:CleanSizeTimer = New-Object System.Windows.Forms.Timer
+        $script:CleanSizeTimer.Interval = 250
+        $script:CleanSizeTimer.Add_Tick({
+            param($Sender, $e)
+            try { $Sender.Stop(); $Sender.Dispose() } catch { }
+            $script:CleanSizeTimer = $null
+            Update-CleanSizes
+        })
+        $script:CleanSizeTimer.Start()
     }
-    $script:CleanSizeTimer = New-Object System.Windows.Forms.Timer
-    $script:CleanSizeTimer.Interval = 250
-    $script:CleanSizeTimer.Add_Tick({
-        param($Sender, $e)
-        try { $Sender.Stop(); $Sender.Dispose() } catch { }
-        $script:CleanSizeTimer = $null
-        Update-CleanSizes
-    })
-    $script:CleanSizeTimer.Start()
 }
 
 # 刷新清理列表里的目录体积（保留勾选状态）
@@ -303,11 +339,18 @@ function Update-CleanSizes {
     }
     for ($i = 0; $i -lt $script:CleanItems.Count; $i++) {
         if ($i -ge $script:CleanListBox.Items.Count) { break }
+        # AI 开发缓存（uv/npm/pip/cargo/模型库）目录动辄数 GB、数十万文件，
+        # 启动时遍历会让 GUI 卡住几十秒甚至更久。这类目录默认不统计体积，
+        # 清理执行时由 Invoke-AiDevCacheClean 使用工具自身命令完成体积统计。
+        if ($script:CleanItems[$i].key -like 'ai_*') {
+            $script:CleanListBox.Items[$i] = (Get-CleanItemDisplayText -Item $script:CleanItems[$i] -SizeMB -1)
+            continue
+        }
         try {
         $ageDays = if ($script:ChkAgedOnly -and $script:ChkAgedOnly.Checked) { 7 } else { 0 }
         $size = (Remove-FolderContent -Path $script:CleanItems[$i].Path -OlderThanDays $ageDays -WhatIf).bytes
             $sizeMB = [math]::Round($size / 1MB, 2)
-            $script:CleanListBox.Items[$i] = "$($script:CleanItems[$i].Name) — ${sizeMB} MB"
+            $script:CleanListBox.Items[$i] = (Get-CleanItemDisplayText -Item $script:CleanItems[$i] -SizeMB $sizeMB)
         } catch {
             $script:CleanListBox.Items[$i] = "$($script:CleanItems[$i].Name) — 未知"
         }

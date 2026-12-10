@@ -620,6 +620,29 @@ Compact.exe /CompactOS:never
 
 
 
+### v3.11.16 (2026-12-09)
+
+- **清理模块按 AI 开发场景强化**
+
+  - 清理清单新增 `tier` 分级：`safe` 随时可重建（默认勾选）、`rebuild` 清掉后需重新下载依赖（默认不勾选）、`manual` 影响较大需自行确认。清理页列表直接标出「需重新下载依赖」「影响较大，谨慎」。
+  - 新增 13 个 AI 开发缓存目标，覆盖本机实际占用较大的：`uv` 缓存、`uvx` 缓存、npm 缓存、pip 缓存、Cargo 依赖缓存、Conda 包缓存、Playwright 浏览器缓存、Hugging Face / ModelScope 模型缓存、PyTorch 权重缓存、Ollama 模型库、NuGet 包缓存、Docker 构建缓存。
+  - 优先用工具自带的清理命令（`uv cache clean`、`pip cache purge`、`npm cache clean --force`、`cargo cache`、`conda clean`），比手删目录安全；工具不存在时退回通用删除。
+  - AI 缓存目标不暴露给 WebUI（属于本机开发环境），WebUI 扫描结果新增 `tier`/`default` 字段备用。
+  - 修复统计大于 2GB 时 `[math]::Max(0, …)` 按 Int32 溢出导致「释放 0 MB」的问题。
+  - 真机验证：本机 uv 缓存 6.6 GB、npm 缓存 606 MB 清理成功。
+
+### v3.11.15 (2026-12-01)
+
+- **桌面快捷方式默认管理员运行**
+
+  - `StartGUI.vbs` 用 `ShellExecute ... "runas"` 启动时请求管理员权限（UAC 只弹一次），避免迁移过程中因非管理员身份失败。
+  - 迁移/还原的拒绝提示更准确：Windows 常把拒绝访问包成 `IOException`，现在会识别并提示「需要管理员权限」，不再误报「文件被占用」。
+
+- **迁移安全护栏**
+
+  - 扫描和迁移都会检查目录内（含子目录）是否有正在运行的可执行文件。像 `C:\Program Files (x86)\Microsoft` 这样被 `msedgewebview2.exe` 占用的目录会从可迁移清单中排除；即使手动指定也会拒绝，并提示具体进程 PID，不再复制几十 MB 到 D 盘后失败。
+  - 这类目录属于系统/浏览器组件，不建议迁移；请迁移 Docker、Google、Samsung 等独立软件。
+
 ### v3.11.14 (2026-12-01)
 
 - **一键还原所有迁移**

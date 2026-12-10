@@ -154,6 +154,89 @@ Describe 'Optimize.Core clean targets (shared with WebUI)' {
             $x.path | Should -Not -BeNullOrEmpty
         }
     }
+
+    It 'every target carries a tier and a default-checked flag' {
+        foreach ($x in (Get-CleanTargets -All)) {
+            $x.tier | Should -BeIn @('safe', 'rebuild', 'manual')
+            $x.default | Should -BeOfType [bool]
+            # 只有 safe 级默认勾选；rebuild/manual 必须由用户主动勾选
+            if ($x.tier -ne 'safe') { $x.default | Should -BeFalse }
+        }
+    }
+
+    It 'AI 开发缓存目标按分级区分，且不暴露给 WebUI' {
+        $all = @(Get-CleanTargets -All | Where-Object { $_.key -like 'ai_*' })
+        $all.Count | Should -BeGreaterOrEqual 8
+        foreach ($x in $all) { $x.tier | Should -Not -Be 'safe' }
+        # WebUI 是远程页面，模型/依赖缓存属于本机开发环境，不应暴露
+        @(Get-CleanTargets -Web | Where-Object { $_.key -like 'ai_*' }).Count | Should -Be 0
+    }
+
+    It 'AI 缓存目标覆盖本机常见 AI 开发工具链' {
+        $keys = @(Get-CleanTargets -All | Where-Object { $_.key -like 'ai_*' } | ForEach-Object { $_.key })
+        foreach ($k in @('ai_uv', 'ai_npm', 'ai_pip', 'ai_cargo', 'ai_conda')) {
+            $keys | Should -Contain $k
+        }
+    }
+}
+
+Describe 'Optimize.Core AI dev cache cleaning' {
+    BeforeAll {
+        . (Join-Path $PWD.Path 'lib\Optimize.Core.ps1')
+    }
+
+    It 'Get-ToolCacheCleanCommand maps known tools to their own clean command' {
+        (Get-ToolCacheCleanCommand -Key 'ai_uv').label | Should -Be 'uv cache clean'
+        (Get-ToolCacheCleanCommand -Key 'ai_pip').label | Should -Be 'pip cache purge'
+        (Get-ToolCacheCleanCommand -Key 'ai_npm').label | Should -Be 'npm cache clean'
+        (Get-ToolCacheCleanCommand -Key 'ai_cargo').label | Should -Be 'cargo cache'
+        Get-ToolCacheCleanCommand -Key 'ai_hf' | Should -BeNullOrEmpty
+    }
+
+    It 'Invoke-AiDevCacheClean -WhatIf does not delete anything' {
+        $tmp = Join-Path $env:TEMP ('aicache_' + (New-Guid).ToString('N'))
+        New-Item -ItemType Directory -Path $tmp -Force | Out-Null
+        try {
+            Set-Content -LiteralPath (Join-Path $tmp 'a.bin') -Value ('x' * 100)
+            $target = [PSCustomObject]@{ key = 'ai_unknown'; name = '未知缓存'; path = $tmp; tier = 'rebuild' }
+            $r = Invoke-AiDevCacheClean -Target $target -WhatIf
+            # Remove-FolderContent 的 WhatIf 约定：deleted/bytes 表示「将会删除/释放」，
+            # 文件本身不能被删掉
+            $r.bytes | Should -BeGreaterThan 0
+            (Test-Path -LiteralPath (Join-Path $tmp 'a.bin')) | Should -BeTrue
+        } finally {
+            if (Test-Path -LiteralPath $tmp) { [IO.Directory]::Delete($tmp, $true) }
+        }
+    }
+
+    It 'Invoke-AiDevCacheClean falls back to generic removal when no tool command exists' {
+        $tmp = Join-Path $env:TEMP ('aicache_' + (New-Guid).ToString('N'))
+        New-Item -ItemType Directory -Path $tmp -Force | Out-Null
+        try {
+            Set-Content -LiteralPath (Join-Path $tmp 'a.bin') -Value ('x' * 100)
+            $target = [PSCustomObject]@{ key = 'ai_unknown'; name = '未知缓存'; path = $tmp; tier = 'rebuild' }
+            $r = Invoke-AiDevCacheClean -Target $target -Confirm
+            $r.mode | Should -Be 'generic'
+            $r.deleted | Should -Be 1
+            $r.bytes | Should -BeGreaterThan 0
+            (Test-Path -LiteralPath (Join-Path $tmp 'a.bin')) | Should -BeFalse
+        } finally {
+            if (Test-Path -LiteralPath $tmp) { [IO.Directory]::Delete($tmp, $true) }
+        }
+    }
+
+    It 'Invoke-AiDevCacheClean reports a missing path as a clean no-op' {
+        $target = [PSCustomObject]@{ key = 'ai_uv'; name = 'uv 缓存'; path = (Join-Path $env:TEMP 'no_such_cache_dir_xyz'); tier = 'rebuild' }
+        $r = Invoke-AiDevCacheClean -Target $target -Confirm
+        $r.ok | Should -BeTrue
+        $r.error | Should -BeNullOrEmpty
+    }
+
+    It 'reported freed bytes tolerate values above 2GB (no Int32 overflow)' {
+        $src = [IO.File]::ReadAllText((Join-Path $PWD.Path 'lib\Optimize.Core.ps1'))
+        $src | Should -Not -Match '\[math\]::Max\(0,\s*\(\$before - \$after\)\)'
+        $src | Should -Match '\$freedBytes\s*=\s*\[double\]\$before - \[double\]\$after'
+    }
 }
 
 Describe 'Optimize.Core folder sizing and logging' {
@@ -2676,6 +2759,13 @@ Describe 'PowerShell source hygiene - string delimiters and returned object type
         }
     }
 
+    It 'headless layout audit never starts the clean-page size scan timer' {
+        $cleanPage = [System.IO.File]::ReadAllText((Join-Path $PWD.Path 'gui\pages\Clean.ps1'))
+        # 离屏渲染 / 布局审计只验证控件排布；遍历 GB 级 AI 缓存会让审计卡死数分钟
+        $cleanPage | Should -Match 'if \(-not \$script:HeadlessRender\)'
+        $cleanPage | Should -Match '\$script:CleanSizeTimer\.Start\(\)'
+    }
+
     It 'no curly quotes are used as string delimiters' {
         # 赋值 / 参数 / 括号之后紧跟弯引号，说明弯引号被当成了定界符
         foreach ($f in @($script:psFiles)) {
@@ -4311,17 +4401,17 @@ Describe 'Launcher encoding and newline hygiene (desktop double-click path)' {
         ([regex]::Matches($text, "`r`n")).Count | Should -BeGreaterThan 0
     }
 
-    It 'StartGUI.vbs launches the GUI without forcing elevation or a console window' {
+    It 'StartGUI.vbs launches the GUI with admin rights (default) and no console window' {
         $vbs = Join-Path $script:RepoRoot 'StartGUI.vbs'
         if (-not (Test-Path -LiteralPath $vbs)) { Set-ItResult -Skipped -Because 'launcher missing' }
         $text = [System.IO.File]::ReadAllText($vbs)
         $text | Should -Match 'OptimizeGUI\.ps1'
         $text | Should -Match 'ShellExecute'
-        $text | Should -Not -Match 'runas'
+        $text | Should -Match 'runas'
         $text | Should -Match 'pwsh\.exe'
         # 不留空白控制台黑窗口：启动参数隐藏窗口，且 ShellExecute 显示方式为 0（SW_HIDE）
         $text | Should -Match '-WindowStyle Hidden'
-        $text | Should -Match 'ShellExecute\s+strPs,\s*strArgs,\s*strDir,\s*"",\s*0'
+        $text | Should -Match 'ShellExecute\s+strPs,\s*strArgs,\s*strDir,\s*"runas",\s*0'
     }
 
     It 'OptimizeGUI.ps1 hides its own console window and relaunches elevated hidden' {
@@ -4608,6 +4698,12 @@ Describe 'Optimize.Core program migration to D drive' {
         }
     }
 
+    It 'Get-MigratablePrograms excludes directories with running executables' {
+        $cands = Get-MigratablePrograms
+        # 本机 Microsoft 目录下有 EdgeWebView 正在运行，绝不应出现在可迁移清单中
+        @($cands | Where-Object { $_.Path -like '*\Microsoft' -and $_.Path -like 'C:\Program Files*' }).Count | Should -Be 0
+    }
+
     It 'Move-ProgramToDrive rejects non-existent source' {
         $r = Move-ProgramToDrive -SourcePath 'C:\NotExistXxxYyyZzz' -TargetDrive 'D:' -WhatIf
         $r.ok | Should -BeFalse
@@ -4618,6 +4714,12 @@ Describe 'Optimize.Core program migration to D drive' {
         $r = Move-ProgramToDrive -SourcePath 'C:\Windows' -TargetDrive 'D:' -WhatIf
         $r.skipped | Should -BeTrue
         $r.reason | Should -Be '系统关键目录，拒绝迁移'
+    }
+
+    It 'Move-ProgramToDrive refuses a directory whose executables are running' {
+        $r = Move-ProgramToDrive -SourcePath 'C:\Program Files (x86)\Microsoft' -TargetDrive 'D:' -WhatIf
+        $r.skipped | Should -BeTrue
+        $r.reason | Should -Match '正在运行'
     }
 
     It 'Move-ProgramToDrive rejects missing target drive' {
@@ -4699,6 +4801,14 @@ Describe 'Optimize.Core restore-all migrated programs' {
         $lib = [System.IO.File]::ReadAllText((Join-Path $PWD.Path 'lib\Optimize.Core.ps1'))
         $lib | Should -Match '需要管理员权限'
         $lib | Should -Match 'UnauthorizedAccessException'
+        $lib | Should -Match 'access to the path .* is denied'
+    }
+
+    It 'classifies Windows access-denied IOException as an admin problem' {
+        $lib = [System.IO.File]::ReadAllText((Join-Path $PWD.Path 'lib\Optimize.Core.ps1'))
+        $lib | Should -Match '\$denied\s*='
+        $lib | Should -Match 'access to the path .* is denied\|拒绝访问\|没有权限'
+        $lib | Should -Match 'if \(\$denied\)'
     }
 }
 

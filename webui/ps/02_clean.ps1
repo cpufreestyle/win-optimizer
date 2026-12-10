@@ -52,6 +52,8 @@ try {
                 name  = $d.Name
                 path  = $d.Path
                 sizeMB= $sizeMB
+                tier  = $d.tier
+                default = [bool]$d.default
             }
         }
         $recycle = 0

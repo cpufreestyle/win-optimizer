@@ -56,6 +56,22 @@ function Clean-Folder {
     }
 }
 
+# AI 开发缓存清理：优先用工具自带命令（uv cache clean / pip cache purge / npm cache clean ...）
+function Clean-AiDevCache {
+    param([object]$Target)
+    if (-not (Test-Path $Target.path)) {
+        Write-Host "  [跳过] $($Target.name) (路径不存在)" -ForegroundColor Gray
+        return
+    }
+    $r = Invoke-AiDevCacheClean -Target $Target
+    if ($r.error) {
+        Write-Host "  [失败] $($Target.name) : $($r.error)" -ForegroundColor Red
+        return
+    }
+    $script:totalFreed += $r.bytes
+    Write-Host ("  [完成] {0} : 释放 {1} MB（{2}）" -f $Target.name, [math]::Round($r.bytes / 1MB, 2), $r.mode) -ForegroundColor Green
+}
+
 Write-Host "`n正在清理临时文件，请稍候...`n" -ForegroundColor Yellow
 
 # 通用文件夹清理目标（来自 config/optimization.json，经核心库 Get-CleanTargets 解析）
@@ -63,6 +79,15 @@ Write-Host "`n正在清理临时文件，请稍候...`n" -ForegroundColor Yellow
 $cleanTargets = Get-CleanTargets -All
 foreach ($t in $cleanTargets) {
     if ($t.key -eq 'thumb') { continue }  # 缩略图走下方专属保守清理，避免误删其它 Explorer 缓存
+    if ($t.key -like 'ai_*') {
+        # AI 开发缓存：用工具自己的命令清，避免破坏依赖元数据
+        if ($t.tier -eq 'manual') {
+            Write-Host "  [跳过] $($t.name) (影响较大，需手动确认)" -ForegroundColor Gray
+            continue
+        }
+        Clean-AiDevCache $t
+        continue
+    }
     if ($t.key -eq 'wsus') {
         # Windows 更新下载缓存：清理前停止服务、清理后重启，避免文件占用
         try {
